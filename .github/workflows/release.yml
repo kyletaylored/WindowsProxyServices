@@ -229,6 +229,7 @@ jobs:
             installer\RumConfigDlg.wxs `
             installer\SqlServerCA.wxs `
             installer\IisSitesCA.wxs `
+            installer\DatadogConfigCA.wxs `
             -arch x64 `
             -d "Version=$msiVer" `
             -d "Manufacturer=Kyle Taylor" `
@@ -375,6 +376,17 @@ jobs:
                       "EXEC sp_addsrvrolemember N'NT AUTHORITY\SYSTEM', N'sysadmin';"
           sqlcmd -S tcp:localhost,1433 -Q $grantSql -b
           Write-Host "NT AUTHORITY\SYSTEM granted sysadmin."
+
+      - name: Simulate the Datadog Agent service
+        # Install-DatadogConfig.ps1 grants a SQL login to whatever account the datadogagent service runs as.
+        # A stopped stand-in service running as a local ddagentuser exercises that without installing the real Agent.
+        shell: pwsh
+        run: |
+          # net user asks for confirmation (and fails non-interactively) above 14 characters.
+          $pw = "Dd!$([guid]::NewGuid().ToString('N').Substring(0, 11))"
+          net user ddagentuser $pw /add | Out-Null
+          sc.exe create datadogagent binPath= "$env:SystemRoot\System32\cmd.exe" start= demand obj= ".\ddagentuser" password= $pw
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Install MSI
         # /qn  = silent (no UI); WIXUI_EXITDIALOGOPTIONALCHECKBOX=0 suppresses
@@ -667,6 +679,36 @@ jobs:
             exit 1
           }
 
+      - name: Verify Datadog integration configs
+        shell: pwsh
+        run: |
+          $conf = "$env:ProgramData\Datadog\conf.d"
+          $failed = 0
+          foreach ($c in @(
+              @{ Name = 'windows_service'; Pattern = '\^WindowsProxyService\\\.' },
+              @{ Name = 'iis';             Pattern = 'app_pools:' },
+              @{ Name = 'sqlserver';       Pattern = 'dbm: true' })) {
+            $path = "$conf\$($c.Name).d\conf.yaml"
+            if (-not (Test-Path $path)) { Write-Host "FAIL $path missing"; $failed++; continue }
+            $text = Get-Content $path -Raw
+            if ($text -match $c.Pattern) { Write-Host "OK   $path" } else { Write-Host "FAIL $path lacks '$($c.Pattern)'"; $failed++ }
+            Write-Host $text
+          }
+
+          $login = "$env:COMPUTERNAME\ddagentuser"
+          $q = "SET NOCOUNT ON; SELECT COUNT(*) FROM sys.server_permissions p JOIN sys.server_principals s ON p.grantee_principal_id = s.principal_id " +
+               "WHERE s.name = N'$login' AND p.state = 'G' AND p.permission_name IN ('CONNECT ANY DATABASE','VIEW SERVER STATE','VIEW ANY DEFINITION')"
+          $granted = (sqlcmd -S tcp:localhost,1433 -h -1 -W -Q $q -b | Select-Object -First 1).Trim()
+          if ($granted -eq '3') { Write-Host "OK   $login has the DBM permissions" } else { Write-Host "FAIL $login has $granted of 3 DBM permissions"; $failed++ }
+
+          $log = Get-Content 'C:\Windows\Temp\wps-install.log' -Raw
+          if ($log -match '\[DatadogConf\] ERROR') { Write-Host "FAIL Install-DatadogConfig.ps1 logged an ERROR"; $failed++ }
+          ($log -split "`n") -match '\[DatadogConf\]' | ForEach-Object { Write-Host $_ }
+
+          # An edited config must survive uninstall; the Uninstall MSI step checks it.
+          Add-Content "$conf\iis.d\conf.yaml" '# edited by CI'
+          if ($failed -gt 0) { exit 1 }
+
       - name: Install Playwright
         shell: pwsh
         run: |
@@ -785,6 +827,14 @@ jobs:
             if ($left) { Write-Error "IIS objects left after uninstall: $($left -join ', ')"; exit 1 }
             Write-Host "IIS sites and app pools removed."
           }
+
+          # Unedited Datadog configs are removed; the one CI edited is kept.
+          $conf = "$env:ProgramData\Datadog\conf.d"
+          foreach ($n in 'windows_service', 'sqlserver') {
+            if (Test-Path "$conf\$n.d\conf.yaml") { Write-Error "$n.d\conf.yaml left after uninstall"; exit 1 }
+          }
+          if (-not (Test-Path "$conf\iis.d\conf.yaml")) { Write-Error 'edited iis.d\conf.yaml was removed by uninstall'; exit 1 }
+          Write-Host "Unedited Datadog configs removed; the edited iis.d\conf.yaml was kept."
 
       - name: Upload installer logs on failure
         if: failure()
@@ -929,6 +979,21 @@ jobs:
           if ($env:GITHUB_STEP_SUMMARY) {
             Add-Content $env:GITHUB_STEP_SUMMARY "## 🗄️ Fresh-host SQL Express install`n`n✅ MSI installed SQL Express and WindowsSqlService connected with the default connection string (products: $($final.productCount))."
           }
+
+      - name: Verify the SQL Server Datadog config
+        # On a fresh host the config is written by the SQL Express task (-SqlOnly), after SQL Express installs.
+        # No Agent here, so the login grant is skipped; INSTALL_IIS=0, so there is no iis.d config.
+        shell: pwsh
+        run: |
+          $conf = "$env:ProgramData\Datadog\conf.d"
+          $sql  = "$conf\sqlserver.d\conf.yaml"
+          if (-not (Test-Path $sql)) { Write-Error "$sql missing"; exit 1 }
+          Get-Content $sql
+          if (Test-Path "$conf\iis.d\conf.yaml") { Write-Error 'iis.d\conf.yaml written although INSTALL_IIS=0'; exit 1 }
+          $log = Get-Content 'C:\Windows\Temp\wps-install.log' -Raw
+          if ($log -notmatch 'Datadog Agent not installed - skipping SQL login') { Write-Error 'expected the login grant to be skipped'; exit 1 }
+          if ($log -match '\[DatadogConf\] ERROR') { Write-Error 'Install-DatadogConfig.ps1 logged an ERROR'; exit 1 }
+          Write-Host "OK  sqlserver.d\conf.yaml written after the SQL Express install"
 
       - name: Diagnose SQL Server state
         if: failure()

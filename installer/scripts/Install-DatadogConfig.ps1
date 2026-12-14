@@ -1,0 +1,215 @@
+<#
+  Install-DatadogConfig.ps1 — writes Datadog Agent integration configs for this product's Windows services, IIS sites and SQL Server Express, and gives the Agent's account the SQL Server permissions Database Monitoring needs.
+
+  Files written (each only when no conf.yaml exists there yet; an existing file is never changed):
+    %ProgramData%\Datadog\conf.d\windows_service.d\conf.yaml   our Windows services
+    %ProgramData%\Datadog\conf.d\iis.d\conf.yaml               our IIS sites and app pools (only with the IIS sites feature)
+    %ProgramData%\Datadog\conf.d\sqlserver.d\conf.yaml         SQLEXPRESS with DBM, Windows authentication
+
+  Modes:
+    (default)  Run by the MSI's DatadogConfigCA (deferred, as SYSTEM). Writes the configs; when SQLEXPRESS is already installed, also does the SQL step below.
+    -SqlOnly   Run by Install-SqlExpress.ps1 once it has installed SQL Express: the SQL step only.
+    -Remove    Run by the MSI's RemoveDatadogConfigCA on uninstall. Deletes the files this script created, unless they were edited since.
+
+  SQL step: writes sqlserver.d\conf.yaml (picking the newest installed OLE DB provider) and, when the Datadog Agent is installed, creates a Windows login for the Agent's service account (normally ddagentuser) with CONNECT ANY DATABASE, VIEW SERVER STATE and VIEW ANY DEFINITION. If the Agent is installed later, run this script again as Administrator to grant the login.
+
+  The Agent only reads conf.d at startup, so it is restarted when a file is added or removed and the Agent is running.
+
+  Files created are recorded with their SHA-256 under HKLM:\SOFTWARE\WindowsProxyServices\DatadogConfig, which is how -Remove tells our unedited files from the user's. Logs to C:\Windows\Temp\wps-install.log with the [DatadogConf] tag. The custom actions are Return="ignore", so failures never fail the MSI.
+#>
+param([switch]$SqlOnly, [switch]$Remove)
+
+$ErrorActionPreference = 'Stop'
+$log         = 'C:\Windows\Temp\wps-install.log'
+$settingsKey = 'HKLM:\SOFTWARE\WindowsProxyServices\DatadogConfig'
+$confRoot    = Join-Path $env:ProgramData 'Datadog\conf.d'
+$sqlInstance = 'localhost\SQLEXPRESS'
+$sqlService  = 'MSSQL$SQLEXPRESS'
+$agentName   = 'datadogagent'
+# Install-IisSites.ps1 is installed only with the IIS sites feature.
+$withIis     = Test-Path (Join-Path $PSScriptRoot 'Install-IisSites.ps1')
+
+function Write-Log([string]$Message) {
+    "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') [DatadogConf] $Message" | Add-Content -Path $log -ErrorAction Ignore
+}
+
+$header = @'
+# Written by the Windows Proxy Services installer, which removes it on uninstall unless it has been edited.
+# See https://github.com/kyletaylored/WindowsProxyServices#datadog-integrations
+
+'@
+
+# ── Config files ──────────────────────────────────────────────────────────────
+
+function Get-Sha256([string]$Path) { (Get-FileHash -Path $Path -Algorithm SHA256).Hash }
+
+# Writes conf.d\<Integration>.d\conf.yaml unless it exists. Returns $true when it wrote the file.
+function Write-Conf([string]$Integration, [string]$Body) {
+    $dir  = Join-Path $confRoot "$Integration.d"
+    $path = Join-Path $dir 'conf.yaml'
+    if (Test-Path $path) {
+        Write-Log "$path already exists - left unchanged"
+        return $false
+    }
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    [IO.File]::WriteAllText($path, $header + $Body, [Text.UTF8Encoding]::new($false))
+
+    if (-not (Test-Path $settingsKey)) { New-Item -Path $settingsKey -Force | Out-Null }
+    Set-ItemProperty $settingsKey -Name $path -Value (Get-Sha256 $path)
+    Write-Log "Wrote $path"
+    return $true
+}
+
+function Write-ServiceConfs {
+    # Service name patterns are case-insensitive prefixes; ^...$ makes an exact match.
+    $changed = Write-Conf 'windows_service' @'
+init_config:
+
+instances:
+  - services:
+      - ^WindowsProxyService\.
+      - ^WindowsDashboardService$
+      - ^WindowsSqlService$
+    disable_legacy_service_tag: true
+'@
+
+    if ($withIis) {
+        $changed = (Write-Conf 'iis' @'
+init_config:
+
+instances:
+  - sites:
+      include:
+        - ^WindowsProxyServices\.
+    app_pools:
+      include:
+        - ^WindowsProxyServices\.
+'@) -or $changed
+    }
+    return $changed
+}
+
+# ── SQL Server ────────────────────────────────────────────────────────────────
+
+# Newest OLE DB provider for SQL Server on this machine; SQLOLEDB ships with Windows.
+function Get-OleDbProvider {
+    foreach ($p in 'MSOLEDBSQL19', 'MSOLEDBSQL') {
+        if (Test-Path "Registry::HKEY_CLASSES_ROOT\$p\CLSID") { return $p }
+    }
+    return 'SQLOLEDB'
+}
+
+function Write-SqlConf {
+    $provider = Get-OleDbProvider
+    # MSOLEDBSQL19 encrypts by default, and SQL Express only has a self-signed certificate.
+    $trust = if ($provider -eq 'MSOLEDBSQL19') { "`n    connection_string: 'TrustServerCertificate=yes;'" } else { '' }
+    # No username or password: the check connects with Windows authentication as the Agent's service account.
+    return Write-Conf 'sqlserver' @"
+init_config:
+
+instances:
+  - host: '$sqlInstance'
+    connector: adodbapi
+    adoprovider: $provider$trust
+    dbm: true
+    database_autodiscovery: true
+"@
+}
+
+# The account the Agent service runs as, as DOMAIN\user, or $null when the Agent isn't installed.
+function Get-AgentAccount {
+    $svc = Get-CimInstance Win32_Service -Filter "Name='$agentName'" -ErrorAction Ignore
+    if (-not $svc -or -not $svc.StartName) { return $null }
+    $name = $svc.StartName
+    if ($name -eq 'LocalSystem') { return 'NT AUTHORITY\SYSTEM' }
+    if ($name.StartsWith('.\')) { return "$env:COMPUTERNAME\$($name.Substring(2))" }
+    return $name
+}
+
+function Grant-AgentSqlLogin {
+    $account = Get-AgentAccount
+    if (-not $account) {
+        Write-Log 'Datadog Agent not installed - skipping SQL login. After installing the Agent, run this script again as Administrator to grant it.'
+        return
+    }
+    # Same wait as Grant-SqlSystemAccess.ps1: setup can return before the service accepts connections.
+    $deadline = (Get-Date).AddSeconds(120)
+    while ((Get-Service $sqlService -ErrorAction Ignore).Status -ne 'Running' -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 3 }
+
+    Add-Type -AssemblyName System.Data
+    $conn = New-Object System.Data.SqlClient.SqlConnection("Server=$sqlInstance;Integrated Security=true;TrustServerCertificate=true;Connection Timeout=15")
+    try {
+        $conn.Open()
+        $cmd = $conn.CreateCommand()
+        $cmd.Parameters.AddWithValue('@login', $account) | Out-Null
+        # QUOTENAME keeps the account name a single identifier inside the dynamic SQL.
+        $cmd.CommandText = @'
+DECLARE @q nvarchar(300) = QUOTENAME(@login);
+IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = @login)
+    EXEC (N'CREATE LOGIN ' + @q + N' FROM WINDOWS');
+EXEC (N'GRANT CONNECT ANY DATABASE TO ' + @q);
+EXEC (N'GRANT VIEW SERVER STATE TO ' + @q);
+EXEC (N'GRANT VIEW ANY DEFINITION TO ' + @q);
+'@
+        $cmd.ExecuteNonQuery() | Out-Null
+        Write-Log "Granted $account the Database Monitoring permissions on $sqlInstance"
+    }
+    finally { $conn.Dispose() }
+}
+
+function Invoke-SqlStep {
+    if (-not (Get-Service $sqlService -ErrorAction Ignore)) {
+        Write-Log 'SQLEXPRESS not installed yet - the SQL Server config is written after SQL Express installs'
+        return $false
+    }
+    $changed = Write-SqlConf
+    try { Grant-AgentSqlLogin } catch { Write-Log "ERROR granting the Agent's SQL login: $_" }
+    return $changed
+}
+
+# ── Agent ─────────────────────────────────────────────────────────────────────
+
+function Restart-AgentIfRunning {
+    $svc = Get-Service $agentName -ErrorAction Ignore
+    if ($svc -and $svc.Status -eq 'Running') {
+        Restart-Service $agentName -Force
+        Write-Log 'Restarted the Datadog Agent so it loads the integration configs'
+    }
+}
+
+# ── Entry points ──────────────────────────────────────────────────────────────
+
+try {
+    if ($Remove) {
+        $removed = $false
+        $created = Get-ItemProperty $settingsKey -ErrorAction Ignore
+        if ($created) {
+            foreach ($prop in $created.PSObject.Properties | Where-Object { $_.Name -like '*conf.yaml' }) {
+                $path = $prop.Name
+                if (-not (Test-Path $path)) { continue }
+                if ((Get-Sha256 $path) -eq $prop.Value) {
+                    Remove-Item $path -Force
+                    $removed = $true
+                    Write-Log "Removed $path"
+                }
+                else {
+                    Write-Log "$path was edited after install - left in place"
+                }
+            }
+        }
+        Remove-Item $settingsKey -Recurse -Force -ErrorAction Ignore
+        if ($removed) { Restart-AgentIfRunning }
+        exit 0
+    }
+
+    Write-Log $(if ($SqlOnly) { 'Configuring the SQL Server integration' } else { 'Writing Datadog integration configs' })
+    $changed = $false
+    if (-not $SqlOnly) { $changed = Write-ServiceConfs }
+    $changed = (Invoke-SqlStep) -or $changed
+    if ($changed) { Restart-AgentIfRunning }
+    exit 0
+}
+catch {
+    Write-Log "ERROR: $_"
+    exit 1
+}

@@ -18,7 +18,8 @@
                 3. Wait for our MSI to release the Windows Installer mutex.
                 4. Extract the media and run setup.exe silently.
                 5. Run Grant-SqlSystemAccess.ps1 to confirm SYSTEM is sysadmin.
-                6. Delete the scheduled task.
+                6. Run Install-DatadogConfig.ps1 -SqlOnly, when that feature is installed.
+                7. Delete the scheduled task.
 
   NT AUTHORITY\SYSTEM is both the service account and a sysadmin so
   WindowsSqlService (running as LocalSystem) can connect; BUILTIN\Administrators
@@ -108,6 +109,9 @@ try {
     if ($p.ExitCode -in 0, 3010) {
         & (Join-Path $PSScriptRoot 'Grant-SqlSystemAccess.ps1')
         $exitCode = $LASTEXITCODE
+        # Installed only with the Datadog integration configs feature.
+        $ddConfig = Join-Path $PSScriptRoot 'Install-DatadogConfig.ps1'
+        if (-not $exitCode -and (Test-Path $ddConfig)) { & $ddConfig -SqlOnly }
     }
     else {
         $exitCode = $p.ExitCode
