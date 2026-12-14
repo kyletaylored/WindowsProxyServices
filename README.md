@@ -337,15 +337,16 @@ $env:DD_TRACE_LOG_DIRECTORY = "C:\logs\datadog"
 
 ## Datadog integrations
 
-The installer's **Datadog integration configs** feature (on by default; `INSTALL_DD_CONFIG=0` to skip) writes a `conf.yaml` for three Agent integrations, so the services, sites and database report to Datadog as soon as the Agent is running:
+The installer's **Datadog integration configs** feature (on by default; `INSTALL_DD_CONFIG=0` to skip) writes a `conf.yaml` for three Agent integrations, so the services, sites and database report to Datadog as soon as the Agent is running, and the host's default APM settings:
 
 | File (under `C:\ProgramData\Datadog\conf.d\`) | Integration | Scope |
 | --- | --- | --- |
 | `windows_service.d\conf.yaml` | [Windows Service](https://docs.datadoghq.com/integrations/windows_service/) | `WindowsProxyService.*`, `WindowsDashboardService`, `WindowsSqlService` |
 | `iis.d\conf.yaml` | [IIS](https://docs.datadoghq.com/integrations/iis/) | sites and app pools named `WindowsProxyServices.*` (only with the IIS sites feature) |
 | `sqlserver.d\conf.yaml` | [SQL Server](https://docs.datadoghq.com/integrations/sqlserver/) | `localhost\SQLEXPRESS` with `dbm: true` and database autodiscovery |
+| `..\application_monitoring.yaml` (in `C:\ProgramData\Datadog\` itself) | APM defaults | every traced process on the host: `DD_DBM_PROPAGATION_MODE: full`, `DD_LOGS_INJECTION: true`, `DD_RUNTIME_METRICS_ENABLED: true` |
 
-**Existing files are never changed.** If a `conf.yaml` is already there, the installer leaves it alone and logs that it did. Uninstall removes only the files it created, and keeps any you have edited since.
+**Existing files are never changed.** If a file is already there, the installer leaves it alone and logs that it did. Uninstall removes only the files it created, and keeps any you have edited since.
 
 **SQL Server and DBM.** The SQL Server check connects with Windows authentication as the Agent's service account (normally `ddagentuser`), so there is no password in the file. The installer creates a SQL login for that account with the permissions [Database Monitoring needs](https://docs.datadoghq.com/database_monitoring/setup_sql_server/selfhosted/): `CONNECT ANY DATABASE`, `VIEW SERVER STATE` and `VIEW ANY DEFINITION`. It picks the newest OLE DB provider installed (`MSOLEDBSQL19`, `MSOLEDBSQL`, or Windows' built-in `SQLOLEDB`). On a machine without SQL Express, this happens once the background SQL Express install finishes.
 
@@ -354,6 +355,8 @@ The installer's **Datadog integration configs** feature (on by default; `INSTALL
 ```powershell
 & "C:\Services\WindowsProxyService\Install-DatadogConfig.ps1"
 ```
+
+**APM defaults.** `application_monitoring.yaml` applies to every process a Datadog tracer instruments on the host, not just this product's, and environment variables set on a service or app pool take precedence over it. Tracers read it when a process starts: the installer writes it before starting the Windows services, and the IIS sites are created afterwards, so both pick it up on a fresh install. If you add or edit the file later, restart the services and app pools.
 
 The Agent only reads `conf.d` at startup; the script restarts it whenever it adds or removes a file. To check the integrations:
 

@@ -82,12 +82,12 @@
         <!-- Datadog integration configs (DatadogConfigFeature) — same pattern as the IIS checkbox -->
         <Control Id="DdConfigCheckBox" Type="CheckBox" X="20" Y="182" Width="330" Height="14"
                  Property="INSTALL_DD_CONFIG" CheckBoxValue="1" TabSkip="no">
-          <Text Value="Add Datadog Agent configs for Windows Service, IIS and SQL Server (DBM) checks" />
+          <Text Value="Add Datadog configs: Windows Service, IIS, SQL Server DBM, APM defaults" />
         </Control>
 
         <!-- SQL Server Express notice -->
         <Control Id="SqlNote" Type="Text" X="20" Y="204" Width="330" Height="24" NoPrefix="yes">
-          <Text Value="{\WixUI_Font_Normal}SQL Server Express will be installed automatically if not already present on this machine. Existing Datadog conf.yaml files are never changed." />
+          <Text Value="{\WixUI_Font_Normal}SQL Server Express will be installed automatically if not already present on this machine. Existing Datadog config files are never changed." />
         </Control>
 
         <!-- Bottom line + navigation buttons -->
