@@ -54,3 +54,5 @@ catch {
     Write-Log "ERROR granting access: $_"
     exit 1
 }
+# Explicit, so callers can rely on $LASTEXITCODE.
+exit 0

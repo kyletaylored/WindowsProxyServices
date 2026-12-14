@@ -382,7 +382,8 @@ jobs:
         # A stopped stand-in service running as a local ddagentuser exercises that without installing the real Agent.
         shell: pwsh
         run: |
-          $pw = "Dd!$([guid]::NewGuid().ToString('N'))"
+          # net user asks for confirmation (and fails non-interactively) above 14 characters.
+          $pw = "Dd!$([guid]::NewGuid().ToString('N').Substring(0, 11))"
           net user ddagentuser $pw /add | Out-Null
           sc.exe create datadogagent binPath= "$env:SystemRoot\System32\cmd.exe" start= demand obj= ".\ddagentuser" password= $pw
           if ($LASTEXITCODE -ne 0) { exit 1 }

@@ -111,7 +111,7 @@ try {
         $exitCode = $LASTEXITCODE
         # Installed only with the Datadog integration configs feature.
         $ddConfig = Join-Path $PSScriptRoot 'Install-DatadogConfig.ps1'
-        if ($exitCode -eq 0 -and (Test-Path $ddConfig)) { & $ddConfig -SqlOnly }
+        if (-not $exitCode -and (Test-Path $ddConfig)) { & $ddConfig -SqlOnly }
     }
     else {
         $exitCode = $p.ExitCode
