@@ -117,6 +117,13 @@
     <Property Id="DD_RUM_SITE" Value="datadoghq.com" Secure="yes" />
     <Property Id="DD_RUM_ENV" Secure="yes" />
 
+    <!-- ── IIS sites (IisSitesCA.wxs) ──────────────────────────────────── -->
+    <!--
+      "1" (default) also hosts the apps as IIS sites; the RumConfigDlg checkbox
+      clears it.  Silent installs opt out with INSTALL_IIS=0.
+    -->
+    <Property Id="INSTALL_IIS" Value="1" Secure="yes" />
+
     <!-- ── Launch on exit ──────────────────────────────────────────────── -->
     <!--
       WIXUI_EXITDIALOGOPTIONALCHECKBOX shows a checkbox on the final dialog.
@@ -153,12 +160,22 @@
     <Feature Id="ProductFeature" Title="Windows Proxy Services" Level="1">
       <!-- All runtime files (DLLs, services.json, …) — generated at build time -->
       <ComponentGroupRef Id="ProductComponents" />
-      <!-- WindowsProxyService.exe + all five Windows service registrations -->
+      <!-- WindowsProxyService.exe + the Windows service registrations -->
       <ComponentGroupRef Id="ServiceComponents" />
       <!-- SQL Express install/grant scripts + their custom actions (SqlServerCA.wxs).
            WiX only links a Fragment when something references it, so this ref is
            what pulls the SQL custom actions into the MSI. -->
       <ComponentGroupRef Id="SqlScriptComponents" />
+    </Feature>
+
+    <!--
+      Optional: host the same apps as IIS sites (dashboard on :8080, APIs on
+      each services.json IisPort).  The script component is what the IIS
+      custom actions key off; see IisSitesCA.wxs.
+    -->
+    <Feature Id="IisFeature" Title="IIS sites" Level="1">
+      <Level Value="0" Condition="INSTALL_IIS = &quot;0&quot;" />
+      <ComponentGroupRef Id="IisScriptComponents" />
     </Feature>
 
   </Package>

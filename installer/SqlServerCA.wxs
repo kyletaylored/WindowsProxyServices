@@ -63,12 +63,13 @@
     <!--
       64-bit Windows PowerShell (System64Folder, not SystemFolder → SysWOW64),
       so the scripts' HKLM:\SOFTWARE registry reads are not redirected to
-      WOW6432Node.
+      WOW6432Node.  Set before InstallInitialize because the IIS custom actions
+      (IisSitesCA.wxs) also use it, some of them before RemoveFiles.
     -->
     <SetProperty Id="WPS_POWERSHELL"
       Value="[System64Folder]WindowsPowerShell\v1.0\powershell.exe"
       Sequence="execute"
-      Before="InstallSqlExpressCA" />
+      Before="InstallInitialize" />
 
 
     <!-- ══════════════════════════════════════════════════════════════════

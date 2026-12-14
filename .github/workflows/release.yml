@@ -228,6 +228,7 @@ jobs:
             installer\Files.wxs `
             installer\RumConfigDlg.wxs `
             installer\SqlServerCA.wxs `
+            installer\IisSitesCA.wxs `
             -arch x64 `
             -d "Version=$msiVer" `
             -d "Manufacturer=Kyle Taylor" `
@@ -595,6 +596,77 @@ jobs:
           }
           if ($failed -gt 0) { exit 1 }
 
+      - name: Wait for IIS sites
+        # The MSI schedules a SYSTEM task that enables IIS, installs the
+        # ASP.NET Core Hosting Bundle and creates the sites once msiexec exits.
+        # Re-running the script with -SitesOnly then points the SQL site at the
+        # tcp:localhost,1433 instance configured above (like the service).
+        shell: pwsh
+        run: |
+          $log  = 'C:\Windows\Temp\wps-install.log'
+          $task = 'WindowsProxyService-SetupIisSites'
+          $sw   = [Diagnostics.Stopwatch]::StartNew()
+          while ((Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) -and $sw.Elapsed.TotalMinutes -lt 20) {
+            Start-Sleep -Seconds 15
+          }
+          Write-Host "--- [IisSites] log lines after $([int]$sw.Elapsed.TotalSeconds)s ---"
+          Get-Content $log -ErrorAction SilentlyContinue | Where-Object { $_ -match '\[IisSites\]' }
+          if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) {
+            Write-Error "IIS setup task still present after 20 minutes."; exit 1
+          }
+          if ((Get-Content $log -Raw) -match '\[IisSites\] ERROR') { Write-Error "IIS setup reported an error."; exit 1 }
+
+          $script = 'C:\Services\WindowsProxyService\Install-IisSites.ps1'
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $script -SitesOnly `
+            -SqlConnectionString 'Server=tcp:localhost,1433;Database=WpsDemo;Integrated Security=true;TrustServerCertificate=true;Connect Timeout=5;'
+          if ($LASTEXITCODE -ne 0) { Write-Error "Install-IisSites.ps1 -SitesOnly failed."; exit 1 }
+
+          & "$env:SystemRoot\System32\inetsrv\appcmd.exe" list site
+          & "$env:SystemRoot\System32\inetsrv\appcmd.exe" list apppool
+
+      - name: Test IIS endpoints
+        shell: pwsh
+        run: |
+          # Each site's /api/status (or the dashboard's /api/info) must answer
+          # from IIS.  Retry: in-process apps start when their pool warms up,
+          # and the SQL site initialises its database on first start.
+          $tests = @(
+            @{ Url = 'http://localhost:8080/api/info';     Desc = 'IIS Dashboard – hosting mode'; Check = { param($b) $b.hosting -eq 'iis' } },
+            @{ Url = 'http://localhost:8080/api/services'; Desc = 'IIS Dashboard – services list'; Check = { param($b) @($b | Where-Object status -eq 'Running').Count -ge 4 } },
+            @{ Url = 'http://localhost:8081/api/status';   Desc = 'IIS OpenMeteo';       Check = { param($b) $b.hosting -eq 'iis' } },
+            @{ Url = 'http://localhost:8082/api/status';   Desc = 'IIS JsonPlaceholder'; Check = { param($b) $b.hosting -eq 'iis' } },
+            @{ Url = 'http://localhost:8083/api/status';   Desc = 'IIS DatadogDemo';     Check = { param($b) $b.hosting -eq 'iis' } },
+            @{ Url = 'http://localhost:8084/api/status';   Desc = 'IIS SqlService';      Check = { param($b) $b.status  -eq 'ok'  } }
+          )
+          $failed = 0
+          $rows   = @()
+          foreach ($t in $tests) {
+            $ok = $false; $detail = ''
+            for ($i = 0; $i -lt 24 -and -not $ok; $i++) {
+              try {
+                $body   = Invoke-RestMethod -Uri $t.Url -TimeoutSec 10 -ErrorAction Stop
+                $ok     = [bool](& $t.Check $body)
+                $detail = ($body | ConvertTo-Json -Compress -Depth 3)
+              } catch { $detail = $_.Exception.Message }
+              if (-not $ok) { Start-Sleep -Seconds 5 }
+            }
+            if ($detail.Length -gt 120) { $detail = $detail.Substring(0, 120) + '…' }
+            if ($ok) { Write-Host "PASS  $($t.Desc)" } else { Write-Host "FAIL  $($t.Desc): $detail"; $failed++ }
+            $rows += "| $($t.Desc) | $(if ($ok) { '✅' } else { '❌' }) | ``$($detail -replace '\|', '\|')`` |"
+          }
+
+          if ($env:GITHUB_STEP_SUMMARY) {
+            $md = @('## 🌐 IIS Site Tests', '', '| Site | Status | Detail |', '|---|---|---|', ($rows -join "`n"), '',
+                    "**$($rows.Count - $failed) passed · $failed failed**") -join "`n"
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $md
+          }
+          if ($failed -gt 0) {
+            Get-WinEvent -LogName Application -MaxEvents 30 -ErrorAction SilentlyContinue |
+              Where-Object ProviderName -like 'IIS AspNetCore Module*' |
+              Format-List TimeCreated, Message
+            exit 1
+          }
+
       - name: Install Playwright
         shell: pwsh
         run: |
@@ -705,6 +777,15 @@ jobs:
             exit $proc.ExitCode
           }
 
+          # The uninstaller must also remove the IIS sites and app pools.
+          $appcmd = "$env:SystemRoot\System32\inetsrv\appcmd.exe"
+          if (Test-Path $appcmd) {
+            $left = @(& $appcmd list site /text:name) + @(& $appcmd list apppool /text:name) |
+                    Where-Object { $_ -like 'WindowsProxyServices.*' }
+            if ($left) { Write-Error "IIS objects left after uninstall: $($left -join ', ')"; exit 1 }
+            Write-Host "IIS sites and app pools removed."
+          }
+
       - name: Upload installer logs on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -770,7 +851,9 @@ jobs:
         shell: pwsh
         run: |
           $msi     = "installer\${{ needs.version.outputs.msi_name }}"
-          $msiArgs = "/i `"$msi`" /qn /l*v install.log WIXUI_EXITDIALOGOPTIONALCHECKBOX=0"
+          # INSTALL_IIS=0: this job covers the SQL Express install path only;
+          # the IIS sites are exercised by the main smoke test.
+          $msiArgs = "/i `"$msi`" /qn /l*v install.log WIXUI_EXITDIALOGOPTIONALCHECKBOX=0 INSTALL_IIS=0"
           $sw      = [Diagnostics.Stopwatch]::StartNew()
           $proc    = Start-Process msiexec -ArgumentList $msiArgs -Wait -PassThru
           Write-Host "msiexec exited with $($proc.ExitCode) after $([int]$sw.Elapsed.TotalSeconds)s."
