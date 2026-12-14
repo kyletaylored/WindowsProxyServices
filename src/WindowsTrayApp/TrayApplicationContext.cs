@@ -23,8 +23,9 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly HttpClient      _http    = new() { Timeout = TimeSpan.FromSeconds(5) };
     private readonly List<(string Name, string ScmName)> _services = LoadServices();
     private readonly ContextMenuStrip _menu;
+    private readonly RegisteredWaitHandle? _activateWait;
 
-    public TrayApplicationContext()
+    public TrayApplicationContext(WaitHandle? activateSignal = null)
     {
         _menu = BuildMenu();
         _menu.Opening += (_, _) => RefreshStatus();
@@ -39,7 +40,21 @@ public sealed class TrayApplicationContext : ApplicationContext
         };
 
         _tray.DoubleClick += (_, _) => OpenDashboard();
+
+        // Program.cs sets this signal when the app is launched again while already running.
+        if (activateSignal is not null)
+        {
+            var ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+            _activateWait = ThreadPool.RegisterWaitForSingleObject(
+                activateSignal,
+                (_, _) => ui.Post(_ => ShowAlreadyRunning(), null),
+                null, Timeout.Infinite, executeOnlyOnce: false);
+        }
     }
+
+    private void ShowAlreadyRunning() =>
+        _tray.ShowBalloonTip(5000, "Windows Proxy Services",
+            "Already running. Right-click this icon for services and dashboards.", ToolTipIcon.Info);
 
     // ── Menu construction ─────────────────────────────────────────────────────
 
@@ -189,7 +204,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { _tray.Dispose(); _http.Dispose(); _menu.Dispose(); }
+        if (disposing) { _activateWait?.Unregister(null); _tray.Dispose(); _http.Dispose(); _menu.Dispose(); }
         base.Dispose(disposing);
     }
 }
