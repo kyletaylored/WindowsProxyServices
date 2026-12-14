@@ -572,6 +572,29 @@ jobs:
 
           if ($failed -gt 0) { exit 1 }
 
+      - name: Verify tray app shortcuts
+        # Both the Start Menu and All Users Startup shortcuts must launch
+        # WindowsTrayApp.exe, not open Explorer on the install folder.
+        shell: pwsh
+        run: |
+          $shell = New-Object -ComObject WScript.Shell
+          $lnks  = @(
+            (Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Windows Proxy Services Tray.lnk'),
+            (Join-Path ([Environment]::GetFolderPath('CommonStartup'))  'Windows Proxy Services Tray.lnk')
+          )
+          $failed = 0
+          foreach ($lnk in $lnks) {
+            if (-not (Test-Path $lnk)) { Write-Host "MISSING  $lnk"; $failed++; continue }
+            $target = $shell.CreateShortcut($lnk).TargetPath
+            if ($target -like '*\WindowsTrayApp.exe') {
+              Write-Host "OK       $lnk -> $target"
+            } else {
+              Write-Host "WRONG    $lnk -> '$target' (expected ...\WindowsTrayApp.exe)"
+              $failed++
+            }
+          }
+          if ($failed -gt 0) { exit 1 }
+
       - name: Install Playwright
         shell: pwsh
         run: |
