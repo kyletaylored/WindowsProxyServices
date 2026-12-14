@@ -15,4 +15,7 @@ public sealed class InstanceConfig
     public string Host { get; init; } = "+";
     public int Port { get; init; } = 5052;
     public string ProxyUrl { get; init; } = string.Empty;
+
+    /// <summary>Port of the IIS site that hosts this instance (Install-IisSites.ps1).</summary>
+    public int? IisPort { get; init; }
 }

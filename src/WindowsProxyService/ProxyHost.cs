@@ -12,16 +12,21 @@ internal static class ProxyHost
     {
         // ContentRootPath passed at construction — setting it via builder.Host.UseContentRoot()
         // after CreateBuilder throws NotSupportedException in ASP.NET Core 8.
+        //
+        // Under IIS (in-process) ANCM owns the content root and the listening
+        // address (the site binding), so neither is overridden there.
+        var underIis = IsUnderIis();
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
             Args            = args,
-            ContentRootPath = AppContext.BaseDirectory,
+            ContentRootPath = underIis ? null : AppContext.BaseDirectory,
         });
 
         if (isSingleService)
             builder.Host.UseWindowsService(o => o.ServiceName = $"WindowsProxyService.{config.InstanceName}");
 
-        builder.WebHost.UseUrls($"http://{config.Host}:{config.Port}");
+        if (!underIis)
+            builder.WebHost.UseUrls($"http://{config.Host}:{config.Port}");
 
         // Do NOT call ClearProviders() here — UseWindowsService adds the Windows
         // Event Log sink when running under SCM, and clearing removes it.
@@ -75,7 +80,8 @@ internal static class ProxyHost
             serverTimeUtc = DateTime.UtcNow,
             instance      = cfg.InstanceName,
             host          = cfg.Host,
-            port          = cfg.Port,
+            hosting       = underIis ? "iis" : "service",
+            port          = underIis && cfg.IisPort is > 0 ? cfg.IisPort.Value : cfg.Port,
             proxyUrl      = cfg.ProxyUrl
         }));
 
@@ -88,9 +94,16 @@ internal static class ProxyHost
         }
 
         logger.LogInformation(
-            "Proxy '{InstanceName}' starting on {Host}:{Port}, forwarding to {ProxyUrl}",
-            config.InstanceName, config.Host, config.Port, sanitizedProxyUrl);
+            "Proxy '{InstanceName}' starting on {Listen}, forwarding to {ProxyUrl}",
+            config.InstanceName, underIis ? "IIS site binding" : $"{config.Host}:{config.Port}", sanitizedProxyUrl);
 
         await app.RunAsync();
     }
+
+    /// <summary>
+    /// True when hosted by the ASP.NET Core Module in IIS, which sets
+    /// ASPNETCORE_IIS_PHYSICAL_PATH for the app it launches.
+    /// </summary>
+    internal static bool IsUnderIis() =>
+        !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ASPNETCORE_IIS_PHYSICAL_PATH"));
 }

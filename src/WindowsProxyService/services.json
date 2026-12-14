@@ -4,6 +4,7 @@
     "ServiceDescription": "Proxies requests to the Open-Meteo weather forecast API (no auth required)",
     "Host": "+",
     "Port": 5052,
+    "IisPort": 8081,
     "ProxyUrl": "https://api.open-meteo.com"
   },
   {
@@ -11,6 +12,7 @@
     "ServiceDescription": "Proxies requests to JSONPlaceholder — fake REST API for testing (no auth required)",
     "Host": "+",
     "Port": 5053,
+    "IisPort": 8082,
     "ProxyUrl": "https://jsonplaceholder.typicode.com"
   },
   {
@@ -18,6 +20,7 @@
     "ServiceDescription": "Proxies requests to the Datadog sanity demo app — health checks, slow queries, distributed traces, and error simulation",
     "Host": "+",
     "Port": 5054,
+    "IisPort": 8083,
     "ProxyUrl": "https://datadog-sanity-vercel-demo-app.vercel.app"
   },
   {
@@ -25,6 +28,7 @@
     "ServiceDescription": "Exposes a WpsDemo SQL Server database (Products / Orders / Customers) for Datadog DBM and SQL tracing demos",
     "Host": "+",
     "Port": 5055,
+    "IisPort": 8084,
     "ProxyUrl": "sql://localhost\\SQLEXPRESS/WpsDemo",
     "ServiceName": "WindowsSqlService"
   }

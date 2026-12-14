@@ -6,7 +6,10 @@ using Microsoft.Data.SqlClient;
 // ---------------------------------------------------------------------------
 var builder = WebApplication.CreateBuilder(args);
 builder.Host.UseWindowsService(o => o.ServiceName = "WindowsSqlService");
-builder.WebHost.UseUrls("http://+:5055");
+// Under IIS (in-process) the site binding decides the port; ANCM sets
+// ASPNETCORE_IIS_PHYSICAL_PATH.  As a Windows service / console app, use 5055.
+if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ASPNETCORE_IIS_PHYSICAL_PATH")))
+    builder.WebHost.UseUrls("http://+:5055");
 
 // The MSI always installs SQL Server Express as the SQLEXPRESS named instance
 // and grants NT AUTHORITY\SYSTEM sysadmin during setup.  Override with the
