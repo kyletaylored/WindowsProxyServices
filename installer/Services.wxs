@@ -197,27 +197,33 @@
       <!-- ═══════════════════════════════════════════════════════════════════
            Tray Application  (WinForms exe, not a Windows service)
            A Start Menu shortcut is created so users can launch it manually.
+
+           The shortcuts are children of the File element so they target
+           WindowsTrayApp.exe.  A Shortcut placed directly under the Component
+           with no Target points at the component's directory instead, which
+           opens Explorer on the install folder rather than starting the app.
       ════════════════════════════════════════════════════════════════════ -->
       <Component Id="CompTrayApp" Guid="D4580001-0000-0000-0000-000000000002">
         <File Id="FileTrayExe"
               Source="$(var.PublishDir)\WindowsTrayApp.exe"
-              KeyPath="yes" />
-        <!-- Start Menu shortcut (launch manually) -->
-        <Shortcut
-          Id="ShortcutTray"
-          Directory="ProgramMenuFolder"
-          Name="Windows Proxy Services Tray"
-          WorkingDirectory="INSTALLFOLDER"
-          Icon="AppIcon.ico"
-          Description="System tray manager — open the dashboard, start/stop services" />
-        <!-- All-users Startup folder — auto-launches the tray app for every user at login -->
-        <Shortcut
-          Id="ShortcutTrayStartup"
-          Directory="CommonStartupFolder"
-          Name="Windows Proxy Services Tray"
-          WorkingDirectory="INSTALLFOLDER"
-          Icon="AppIcon.ico"
-          Description="System tray manager — open the dashboard, start/stop services" />
+              KeyPath="yes">
+          <!-- Start Menu shortcut (launch manually) -->
+          <Shortcut
+            Id="ShortcutTray"
+            Directory="ProgramMenuFolder"
+            Name="Windows Proxy Services Tray"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="AppIcon.ico"
+            Description="System tray manager — open the dashboard, start/stop services" />
+          <!-- All-users Startup folder — auto-launches the tray app for every user at login -->
+          <Shortcut
+            Id="ShortcutTrayStartup"
+            Directory="CommonStartupFolder"
+            Name="Windows Proxy Services Tray"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="AppIcon.ico"
+            Description="System tray manager — open the dashboard, start/stop services" />
+        </File>
       </Component>
 
     </ComponentGroup>
