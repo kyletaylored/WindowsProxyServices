@@ -41,6 +41,8 @@
   <div class="container-fluid px-4">
     <span class="navbar-brand fw-semibold mb-0">
       <i class="bi bi-router me-2 text-primary"></i>Windows Proxy Services
+      <span id="hosting-badge" class="badge rounded-pill ms-2 align-middle d-none"
+            style="font-size:.7rem;background:#1f6feb33;color:#58a6ff;border:1px solid #1f6feb"></span>
     </span>
     <div class="d-flex align-items-center gap-3">
       <small id="summary" class="text-muted"></small>
@@ -406,6 +408,20 @@ async function refresh() {
 
 refresh();
 setInterval(refresh, POLL_MS);
+
+// ── Hosting badge ─────────────────────────────────────────────────────────────
+// The same dashboard runs as a Windows service (:5051) and as an IIS site (:8080).
+fetch('/api/info')
+  .then(r => r.ok ? r.json() : null)
+  .then(info => {
+    if (!info) return;
+    const label = info.hosting === 'iis' ? 'IIS sites' : 'Windows services';
+    const badge = document.getElementById('hosting-badge');
+    badge.textContent = label;
+    badge.classList.remove('d-none');
+    document.title = `Windows Proxy Services · ${label}`;
+  })
+  .catch(() => {});
 
 // ── Datadog RUM ───────────────────────────────────────────────────────────────
 // Config is served from /rum-config.json.

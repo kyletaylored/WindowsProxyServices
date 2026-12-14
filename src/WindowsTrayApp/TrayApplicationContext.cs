@@ -7,8 +7,17 @@ namespace WindowsTrayApp;
 
 public sealed class TrayApplicationContext : ApplicationContext
 {
-    private const string DashboardUrl  = "http://localhost:5051";
-    private const int    StatusOffset  = 5; // menu index where per-service items begin
+    // Loopback-only dashboards on this machine; they listen on plain HTTP.
+    // no-dd-sa:csharp-security/avoid-unencrypted-protocols
+    private const string DashboardUrl    = "http://localhost:5051";
+    // no-dd-sa:csharp-security/avoid-unencrypted-protocols
+    private const string IisDashboardUrl = "http://localhost:8080";
+
+    // Install-IisSites.ps1 writes this web.config when it creates the IIS sites.
+    private static readonly bool IisSitesInstalled =
+        File.Exists(Path.Combine(AppContext.BaseDirectory, "iis", "Dashboard", "web.config"));
+
+    private int _statusOffset; // menu index where per-service items begin
 
     private readonly NotifyIcon      _tray;
     private readonly HttpClient      _http    = new() { Timeout = TimeSpan.FromSeconds(5) };
@@ -46,13 +55,16 @@ public sealed class TrayApplicationContext : ApplicationContext
         };
         openItem.Click += (_, _) => OpenDashboard();
         menu.Items.Add(openItem);
+        if (IisSitesInstalled)
+            AddItem(menu, "Open IIS Dashboard", () => OpenUrl(IisDashboardUrl));
 
         menu.Items.Add(new ToolStripSeparator());
         AddItem(menu, "Start All", () => ControlAll("start"), isAdmin);
         AddItem(menu, "Stop All",  () => ControlAll("stop"),  isAdmin);
         menu.Items.Add(new ToolStripSeparator());
 
-        // One sub-menu per service  (StatusOffset = 5 items above)
+        // One sub-menu per service
+        _statusOffset = menu.Items.Count;
         foreach (var svc in _services)
         {
             var sub = new ToolStripMenuItem(svc.Name);
@@ -102,15 +114,17 @@ public sealed class TrayApplicationContext : ApplicationContext
             }
             catch { dot = "○ "; }
 
-            if (StatusOffset + i < _menu.Items.Count)
-                ((ToolStripMenuItem)_menu.Items[StatusOffset + i]).Text = dot + name;
+            if (_statusOffset + i < _menu.Items.Count)
+                ((ToolStripMenuItem)_menu.Items[_statusOffset + i]).Text = dot + name;
         }
     }
 
     // ── Actions ───────────────────────────────────────────────────────────────
 
-    private void OpenDashboard() =>
-        Process.Start(new ProcessStartInfo(DashboardUrl) { UseShellExecute = true });
+    private void OpenDashboard() => OpenUrl(DashboardUrl);
+
+    private static void OpenUrl(string url) =>
+        Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
 
     private async void ControlAll(string action)
     {

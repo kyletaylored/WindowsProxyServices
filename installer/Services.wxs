@@ -218,7 +218,7 @@
           <!-- All-users Startup folder — auto-launches the tray app for every user at login -->
           <Shortcut
             Id="ShortcutTrayStartup"
-            Directory="CommonStartupFolder"
+            Directory="StartupFolder"
             Name="Windows Proxy Services Tray"
             WorkingDirectory="INSTALLFOLDER"
             Icon="AppIcon.ico"

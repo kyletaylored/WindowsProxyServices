@@ -12,6 +12,7 @@ A single compiled binary (`WindowsProxyService.exe`) is deployed as multiple Win
 | `WindowsSqlService`       | Windows Service      | 5055      | ASP.NET Core API over SQL Server Express — Products / Orders / Customers schema  |
 | `WindowsDashboardService` | Windows Service      | 5051      | Bootstrap 5 web UI — status, test requests, start/stop                           |
 | `WindowsTrayApp`          | Desktop App          | —         | System tray icon — opens dashboard, start/stop shortcuts                         |
+| IIS sites _(optional)_    | IIS site + app pool (×5) | 8080–8084 | The same dashboard, proxies and SQL API hosted in-process in IIS — see [IIS Sites](#iis-sites) |
 
 ![Windows Proxy Services dashboard showing live service cards and test request controls](assets/wps-dashboard.webp)
 
@@ -27,6 +28,8 @@ src/
 installer/
   Product.wxs                  WiX v4 MSI package definition
   Services.wxs                 Windows service + shortcut registrations
+  IisSitesCA.wxs               Optional IIS sites feature + custom actions
+  scripts/Install-IisSites.ps1 Enables IIS, installs the Hosting Bundle, creates the sites
   License.rtf                  Installer license/disclaimer
 ```
 
@@ -41,6 +44,7 @@ Download the latest `WindowsProxyServices-<version>.msi` from the [Releases](htt
 - Creates a **Start Menu shortcut** for the tray app
 - Adds the tray app to the **All Users Startup folder** so it launches automatically for every user who logs in
 - Offers a **"Launch tray app"** checkbox on the final screen (checked by default) to start it immediately after install
+- Optionally (checked by default) **hosts the same apps as IIS sites** — enables IIS, installs the ASP.NET Core Hosting Bundle if needed, and creates one site and app pool per app. See [IIS Sites](#iis-sites).
 
 Silent install:
 
@@ -50,6 +54,8 @@ msiexec /i WindowsProxyServices-1.0.0.msi /quiet
 msiexec /i WindowsProxyServices-1.0.0.msi /quiet INSTALLFOLDER="D:\Custom\"
 # Suppress tray app launch (recommended for automated/unattended installs):
 msiexec /i WindowsProxyServices-1.0.0.msi /quiet WIXUI_EXITDIALOGOPTIONALCHECKBOX=0
+# Skip the IIS sites (Windows services only):
+msiexec /i WindowsProxyServices-1.0.0.msi /quiet INSTALL_IIS=0
 ```
 
 Uninstall:
@@ -155,6 +161,7 @@ The dashboard is itself a Windows service (`WindowsDashboardService`) so it star
 
 | Method | Path                         | Description                                                                        |
 | ------ | ---------------------------- | ---------------------------------------------------------------------------------- |
+| `GET`  | `/api/info`                  | Hosting model this dashboard manages: `{"hosting":"service"\|"iis"}`              |
 | `GET`  | `/api/services`              | List all services with status, port, upstream URL                                  |
 | `POST` | `/api/services/{name}/test`  | Fire a request through the named proxy; body: `{"path":"/custom","method":"GET\|POST","body":"…"}` |
 | `POST` | `/api/services/{name}/start` | Start the named Windows service                                                    |
@@ -193,6 +200,52 @@ After an MSI install the tray app **launches automatically for all users at logi
 
 ---
 
+## IIS Sites
+
+The same apps also run as IIS sites, so you can compare Datadog APM for a .NET app hosted as a Windows service against the same app hosted in IIS. The IIS sites run next to the Windows services on their own ports.
+
+| IIS site / app pool                        | Port | Binary                                       | App pool identity         | `DD_SERVICE`                              |
+| ------------------------------------------ | ---- | -------------------------------------------- | ------------------------- | ----------------------------------------- |
+| `WindowsProxyServices.Dashboard`           | 8080 | `WindowsProxyService.Dashboard.exe`          | LocalSystem               | `windowsdashboardservice-iis`             |
+| `WindowsProxyServices.OpenMeteo`           | 8081 | `WindowsProxyService.exe --name OpenMeteo`   | ApplicationPoolIdentity   | `windowsproxyservice-openmeteo-iis`       |
+| `WindowsProxyServices.JsonPlaceholder`     | 8082 | `WindowsProxyService.exe --name JsonPlaceholder` | ApplicationPoolIdentity | `windowsproxyservice-jsonplaceholder-iis` |
+| `WindowsProxyServices.DatadogDemo`         | 8083 | `WindowsProxyService.exe --name DatadogDemo` | ApplicationPoolIdentity   | `windowsproxyservice-datadogdemo-iis`     |
+| `WindowsProxyServices.SqlService`          | 8084 | `WindowsProxyService.Sql.exe`                | LocalSystem               | `windowssqlservice-iis`                   |
+
+- **Dashboard:** open [http://localhost:8080](http://localhost:8080). It's the same dashboard, running with `WPS_HOSTING=iis`: its cards send test requests to the IIS sites on 8081–8084, and its Start / Stop buttons start and stop each site and its app pool. The header badge shows which hosting model a dashboard manages. The tray app adds **Open IIS Dashboard** when the IIS sites are installed.
+- **Hosting model:** every app runs **in-process** inside its own `w3wp.exe`, with **one app pool per site**. ASP.NET Core doesn't allow more than one in-process app per app pool. App pools use *No Managed Code*, `AlwaysRunning` and preload, so each app starts with IIS and the dashboard's health poller keeps running without a first request.
+- **Identities:** the dashboard pool runs as LocalSystem so it can control the other sites. The SQL pool runs as LocalSystem because that's the account granted sysadmin on `SQLEXPRESS`. The proxy pools use the default ApplicationPoolIdentity.
+- **Files:** every site points at the binaries in the install folder. Each site's physical path, `<install>\iis\<Name>\`, holds only a generated `web.config` that sets `processPath`, `arguments` and the environment variables (`DD_SERVICE`, `DD_VERSION`, `WPS_HOSTING`, …).
+- **Ports:** `IisPort` in `services.json` sets each API's IIS port. The dashboard is always 8080.
+
+**How it's installed.** IIS and the ASP.NET Core Hosting Bundle can't be installed from inside the MSI, so the MSI registers a one-off SYSTEM scheduled task, `WindowsProxyService-SetupIisSites`, the same way it installs SQL Express. Once msiexec exits, and any SQL Express install has finished, the task:
+
+1. enables IIS and Application Initialization (`Install-WindowsFeature` on Server, `Enable-WindowsOptionalFeature` on client Windows);
+2. installs the latest .NET 8 ASP.NET Core Hosting Bundle (module only) if `aspnetcorev2.dll` is missing, then restarts IIS;
+3. creates or updates the app pools, sites and `web.config` files, and starts them.
+
+Allow a few minutes on a fresh machine. Progress goes to `C:\Windows\Temp\wps-install.log` (lines tagged `[IisSites]`). Uninstalling removes the sites, app pools and `iis\` folder, but leaves IIS and the Hosting Bundle installed.
+
+**Reconfigure or repair** the sites at any time from an elevated prompt (for example to point the SQL site at another instance):
+
+```powershell
+& "C:\Services\WindowsProxyService\Install-IisSites.ps1" -SitesOnly
+& "C:\Services\WindowsProxyService\Install-IisSites.ps1" -SitesOnly -SqlConnectionString "Server=tcp:localhost,1433;Database=WpsDemo;Integrated Security=true;TrustServerCertificate=true;"
+```
+
+**Validate:**
+
+```powershell
+Invoke-RestMethod http://localhost:8080/api/info      # { hosting: "iis" }
+Invoke-RestMethod http://localhost:8081/api/status    # OpenMeteo, hosting: "iis"
+Invoke-RestMethod http://localhost:8084/api/status    # SqlService database status
+& "$env:SystemRoot\System32\inetsrv\appcmd.exe" list site
+```
+
+If a site returns HTTP 500.3x, the ASP.NET Core Module writes the reason to the **Application** event log (source *IIS AspNetCore Module V2*).
+
+---
+
 ## Configuration — services.json
 
 Defines all proxy instances. Located at `src/WindowsProxyService/services.json` (copied alongside the exe at publish time).
@@ -204,6 +257,7 @@ Defines all proxy instances. Located at `src/WindowsProxyService/services.json` 
     "ServiceDescription": "Proxies requests to the Open-Meteo weather forecast API (no auth required)",
     "Host": "+",
     "Port": 5052,
+    "IisPort": 8081,
     "ProxyUrl": "https://api.open-meteo.com"
   },
   {
@@ -211,6 +265,7 @@ Defines all proxy instances. Located at `src/WindowsProxyService/services.json` 
     "ServiceDescription": "Proxies requests to JSONPlaceholder — fake REST API for testing (no auth required)",
     "Host": "+",
     "Port": 5053,
+    "IisPort": 8082,
     "ProxyUrl": "https://jsonplaceholder.typicode.com"
   },
   {
@@ -218,6 +273,7 @@ Defines all proxy instances. Located at `src/WindowsProxyService/services.json` 
     "ServiceDescription": "Proxies requests to the Datadog sanity demo app — health checks, slow queries, distributed traces, and error simulation",
     "Host": "+",
     "Port": 5054,
+    "IisPort": 8083,
     "ProxyUrl": "https://datadog-sanity-vercel-demo-app.vercel.app"
   },
   {
@@ -225,6 +281,7 @@ Defines all proxy instances. Located at `src/WindowsProxyService/services.json` 
     "ServiceDescription": "Exposes a WpsDemo SQL Server database (Products / Orders / Customers) for Datadog DBM and SQL tracing demos",
     "Host": "+",
     "Port": 5055,
+    "IisPort": 8084,
     "ProxyUrl": "sql://localhost\\SQLEXPRESS/WpsDemo",
     "ServiceName": "WindowsSqlService"
   }
@@ -238,6 +295,7 @@ Defines all proxy instances. Located at `src/WindowsProxyService/services.json` 
 | `Port`         | Port this instance binds to.                                                                                                                                          |
 | `ProxyUrl`     | Upstream base URL. All incoming paths and query strings are forwarded.                                                                                                |
 | `ServiceName`  | _(optional)_ Override the Windows Service name used by the dashboard for start/stop. Defaults to `WindowsProxyService.<InstanceName>`.                                |
+| `IisPort`      | _(optional)_ Port of the IIS site `WindowsProxyServices.<InstanceName>`. Entries without it get no IIS site. See [IIS Sites](#iis-sites).                              |
 
 ---
 
@@ -257,6 +315,8 @@ Restart the services afterwards so the tracer attaches:
 
 ```powershell
 Get-Service WindowsProxyService.*, WindowsDashboardService, WindowsSqlService | Restart-Service
+# IIS sites — restart IIS so every app pool's w3wp.exe starts with the tracer
+iisreset
 ```
 
 ### Troubleshooting
@@ -552,6 +612,8 @@ All tables are created idempotently on first startup. Seed data (6 products, 4 c
 | `WindowsProxyService.DatadogDemo`     | 5054 | https://datadog-sanity-vercel-demo-app.vercel.app           |
 | `WindowsSqlService`                   | 5055 | `localhost\SQLEXPRESS` — WpsDemo database API               |
 | `WindowsDashboardService`             | 5051 | _(serves the local dashboard UI)_                           |
+
+The IIS sites and app pools are named `WindowsProxyServices.<InstanceName>` and `WindowsProxyServices.Dashboard`; see [IIS Sites](#iis-sites).
 
 ## Log Format
 

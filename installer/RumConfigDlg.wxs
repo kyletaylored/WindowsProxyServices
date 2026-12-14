@@ -73,8 +73,14 @@
         <Control Id="EnvEdit" Type="Edit" X="20" Y="176" Width="150" Height="18"
                  Property="DD_RUM_ENV" Text="{30}" TabSkip="no" />
 
+        <!-- IIS sites (IisFeature) — unchecking clears INSTALL_IIS; see the Next button -->
+        <Control Id="IisCheckBox" Type="CheckBox" X="20" Y="200" Width="330" Height="14"
+                 Property="INSTALL_IIS" CheckBoxValue="1" TabSkip="no">
+          <Text Value="Also host the services as IIS sites (enables IIS and the ASP.NET Core module)" />
+        </Control>
+
         <!-- SQL Server Express notice -->
-        <Control Id="SqlNote" Type="Text" X="20" Y="212" Width="330" Height="18" NoPrefix="yes">
+        <Control Id="SqlNote" Type="Text" X="20" Y="216" Width="330" Height="16" NoPrefix="yes">
           <Text Value="{\WixUI_Font_Normal}SQL Server Express will be installed automatically if not already present on this machine." />
         </Control>
 
@@ -86,7 +92,11 @@
         </Control>
         <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17"
                  Default="yes" Text="!(loc.WixUINext)">
-          <Publish Event="NewDialog" Value="VerifyReadyDlg" Condition="1" />
+          <!-- Feature levels are fixed before the UI runs, so the checkbox
+               adds or removes IisFeature explicitly. -->
+          <Publish Event="AddLocal" Value="IisFeature" Condition="INSTALL_IIS" Order="1" />
+          <Publish Event="Remove"   Value="IisFeature" Condition="NOT INSTALL_IIS" Order="2" />
+          <Publish Event="NewDialog" Value="VerifyReadyDlg" Condition="1" Order="3" />
         </Control>
         <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17"
                  Cancel="yes" Text="!(loc.WixUICancel)">

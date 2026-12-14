@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  IisSitesCA.wxs — optional IIS hosting of the same apps, next to the
+  Windows services.  See installer\scripts\Install-IisSites.ps1 for what the
+  sites look like.
+
+  Belongs to the IisFeature feature (Product.wxs), which is on by default:
+    GUI     the "Also host the services as IIS sites" checkbox on RumConfigDlg
+    silent  msiexec /i ... /quiet INSTALL_IIS=0   to leave IIS alone
+
+  1. ScheduleIisSitesCA   (feature being installed)
+     Install-IisSites.ps1 -Schedule registers a SYSTEM scheduled task that,
+     once this MSI has finished, enables IIS, installs the ASP.NET Core
+     Hosting Bundle if needed, and creates the app pools and sites.  Like the
+     SQL Express install, this cannot run inside the MSI (the Hosting Bundle
+     needs the Windows Installer mutex we hold).
+
+  2. RemoveIisSitesCA     (feature being removed, not as part of an upgrade)
+     Install-IisSites.ps1 -Remove stops and deletes the sites and app pools
+     and the generated iis\ folder.  IIS and the Hosting Bundle are left
+     installed: other sites may depend on them.
+
+  3. StopIisSitesCA       (feature being removed by a major upgrade)
+     Install-IisSites.ps1 -Stop only stops the sites so their worker
+     processes release the binaries; the new version's ScheduleIisSitesCA
+     reconfigures and restarts them.
+
+  All are Return="ignore" and log to C:\Windows\Temp\wps-install.log.
+  WPS_POWERSHELL is set in SqlServerCA.wxs.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+
+    <ComponentGroup Id="IisScriptComponents" Directory="INSTALLFOLDER">
+      <Component Id="CompIisSitesScript" Guid="D4580001-0000-0000-0000-000000000006">
+        <File Id="FileIisSitesPs1"
+              Source="$(sys.SOURCEFILEDIR)scripts\Install-IisSites.ps1"
+              KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- 1. Schedule IIS setup (runs as SYSTEM) -->
+    <CustomAction Id="ScheduleIisSitesCA"
+      Property="WPS_POWERSHELL"
+      ExeCommand="-NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#FileIisSitesPs1]&quot; -Schedule -Version &quot;[ProductVersion]&quot;"
+      Execute="deferred"
+      Impersonate="no"
+      Return="ignore" />
+
+    <!-- 2. Remove the sites on uninstall -->
+    <CustomAction Id="RemoveIisSitesCA"
+      Property="WPS_POWERSHELL"
+      ExeCommand="-NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#FileIisSitesPs1]&quot; -Remove"
+      Execute="deferred"
+      Impersonate="no"
+      Return="ignore" />
+
+    <!-- 3. Stop the sites when an upgrade replaces the files -->
+    <CustomAction Id="StopIisSitesCA"
+      Property="WPS_POWERSHELL"
+      ExeCommand="-NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#FileIisSitesPs1]&quot; -Stop"
+      Execute="deferred"
+      Impersonate="no"
+      Return="ignore" />
+
+    <!--
+      &IisFeature = requested state, !IisFeature = installed state (3 = local).
+      Remove/Stop run before RemoveFiles while the script is still on disk.
+    -->
+    <InstallExecuteSequence>
+      <Custom Action="RemoveIisSitesCA" Before="RemoveFiles"
+        Condition="(&amp;IisFeature=2) AND (!IisFeature=3) AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="StopIisSitesCA" Before="RemoveFiles"
+        Condition="(&amp;IisFeature=2) AND (!IisFeature=3) AND UPGRADINGPRODUCTCODE" />
+      <Custom Action="ScheduleIisSitesCA" After="InstallFiles"
+        Condition="(&amp;IisFeature=3) AND NOT REMOVE" />
+    </InstallExecuteSequence>
+
+    <UI>
+      <ProgressText Action="ScheduleIisSitesCA" Message="Scheduling IIS site setup…" />
+      <ProgressText Action="RemoveIisSitesCA"   Message="Removing IIS sites…" />
+      <ProgressText Action="StopIisSitesCA"     Message="Stopping IIS sites…" />
+    </UI>
+
+  </Fragment>
+</Wix>

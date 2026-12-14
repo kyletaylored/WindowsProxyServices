@@ -1,5 +1,5 @@
-using System.ServiceProcess;
 using System.Text.Json;
+using Microsoft.Extensions.FileProviders;
 using Microsoft.Win32;
 
 // ---------------------------------------------------------------------------
@@ -11,7 +11,17 @@ var builder = WebApplication.CreateBuilder(args);
 // AppContext.BaseDirectory so UseStaticFiles finds wwwroot next to the exe.
 builder.Host.UseWindowsService(o => o.ServiceName = "WindowsDashboardService");
 builder.Services.AddHttpClient();
-builder.WebHost.UseUrls("http://+:5051");
+
+// Under IIS (in-process) the site binding decides the port; ANCM sets
+// ASPNETCORE_IIS_PHYSICAL_PATH.  As a Windows service / console app, use 5051.
+var underIis = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ASPNETCORE_IIS_PHYSICAL_PATH"));
+if (!underIis)
+    // Local test harness: plain HTTP by design.
+    // no-dd-sa:csharp-security/avoid-unencrypted-protocols
+    builder.WebHost.UseUrls("http://+:5051");
+
+// "service" (default) manages the Windows services; "iis" manages the IIS sites.
+var host = IHostControl.Create(builder.Configuration["WPS_HOSTING"]);
 
 // ---------------------------------------------------------------------------
 // RUM config — if the MSI installer wrote values to the registry, regenerate
@@ -62,6 +72,7 @@ var testPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
 builder.Services.AddHostedService(sp =>
     new HealthPoller(
         instances,
+        host,
         sp.GetRequiredService<IHttpClientFactory>(),
         sp.GetRequiredService<ILogger<HealthPoller>>()));
 
@@ -70,9 +81,20 @@ builder.Services.AddHostedService(sp =>
 // ---------------------------------------------------------------------------
 var app = builder.Build();
 
-// Serve wwwroot/index.html at "/"
-app.UseDefaultFiles();
-app.UseStaticFiles();
+// Serve wwwroot/index.html at "/".  wwwroot is resolved from the exe's
+// directory rather than the content root: under IIS the content root is the
+// site folder (iis\Dashboard), which holds only web.config.
+var webRootPath = Path.Combine(AppContext.BaseDirectory, "wwwroot");
+var webRoot     = Directory.Exists(webRootPath)
+    ? new PhysicalFileProvider(webRootPath)
+    : app.Environment.WebRootFileProvider;
+app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = webRoot });
+app.UseStaticFiles(new StaticFileOptions  { FileProvider = webRoot });
+
+// ---------------------------------------------------------------------------
+// GET /api/info  — which hosting model this dashboard manages.
+// ---------------------------------------------------------------------------
+app.MapGet("/api/info", () => Results.Ok(new { Hosting = host.Mode }));
 
 // ---------------------------------------------------------------------------
 // GET /api/services  — list all proxy services with Windows service status.
@@ -86,19 +108,14 @@ app.MapGet("/api/services", async (IHttpClientFactory cf) =>
 
     var tasks = instances.Select(async inst =>
     {
-        var svcName = inst.ServiceName ?? $"WindowsProxyService.{inst.InstanceName}";
-        string status;
-        try
+        var port   = host.PortOf(inst);
+        var status = await host.GetStatusAsync(inst);
+        if (status is null)
         {
-            using var sc = new ServiceController(svcName);
-            status = sc.Status.ToString();
-        }
-        catch
-        {
-            // Not registered as a Windows service (dev mode) — probe the port instead.
+            // Not registered as a Windows service / IIS site (dev mode) — probe the port instead.
             try
             {
-                await probe.GetAsync($"http://localhost:{inst.Port}/");
+                await probe.GetAsync($"http://localhost:{port}/");
                 status = "Running";
             }
             catch
@@ -112,8 +129,8 @@ app.MapGet("/api/services", async (IHttpClientFactory cf) =>
             inst.InstanceName,
             inst.ServiceDescription,
             inst.ProxyUrl,
-            inst.Port,
-            ServiceName = svcName,
+            Port        = port,
+            ServiceName = host.UnitName(inst),
             Status      = status,
             TestPath    = testPaths.GetValueOrDefault(inst.InstanceName, "/"),
         };
@@ -136,7 +153,7 @@ app.MapPost("/api/services/{name}/test", async (string name, TestRequest? req, I
     var rawPath = req?.Path?.Trim();
     var path    = string.IsNullOrEmpty(rawPath) ? testPaths.GetValueOrDefault(name, "/") : rawPath;
     if (!path.StartsWith('/')) path = '/' + path;
-    var url    = $"http://localhost:{inst.Port}{path}";
+    var url    = $"http://localhost:{host.PortOf(inst)}{path}";
     var method = req?.Method?.ToUpperInvariant() ?? "GET";
     var client = cf.CreateClient();
     // 30s to accommodate slow-query endpoints that can delay up to 8s
@@ -178,46 +195,28 @@ app.MapPost("/api/services/{name}/test", async (string name, TestRequest? req, I
 });
 
 // ---------------------------------------------------------------------------
-// POST /api/services/{name}/start|stop  — control Windows service lifecycle
-// (Dashboard service runs as LocalSystem which has SERVICE_START/STOP rights)
+// POST /api/services/{name}/start|stop  — start/stop the Windows service, or
+// the IIS site + app pool in IIS mode.  Both dashboards run as LocalSystem,
+// which has the rights to control services and IIS.
 // ---------------------------------------------------------------------------
-app.MapPost("/api/services/{name}/start", (string name) =>
+app.MapPost("/api/services/{name}/start", async (string name) =>
 {
-    var inst    = instances.FirstOrDefault(i => string.Equals(i.InstanceName, name, StringComparison.OrdinalIgnoreCase));
-    var svcName = inst?.ServiceName ?? $"WindowsProxyService.{name}";
-    try
-    {
-        using var sc = new ServiceController(svcName);
-        if (sc.Status != ServiceControllerStatus.Running)
-            sc.Start();
-        return Results.Ok(new { Status = "Starting" });
-    }
-    catch (InvalidOperationException)
-    {
-        // Service not registered — running in dev mode without SCM install.
-        return Results.Ok(new { Status = "NotRegistered" });
-    }
+    var inst = FindInstance(name);
+    if (inst is null) return Results.NotFound();
+    try   { return Results.Ok(new { Status = await host.StartAsync(inst) }); }
     catch (Exception ex) { return Results.Problem(ex.Message); }
 });
 
-app.MapPost("/api/services/{name}/stop", (string name) =>
+app.MapPost("/api/services/{name}/stop", async (string name) =>
 {
-    var inst    = instances.FirstOrDefault(i => string.Equals(i.InstanceName, name, StringComparison.OrdinalIgnoreCase));
-    var svcName = inst?.ServiceName ?? $"WindowsProxyService.{name}";
-    try
-    {
-        using var sc = new ServiceController(svcName);
-        if (sc.Status == ServiceControllerStatus.Running)
-            sc.Stop();
-        return Results.Ok(new { Status = "Stopping" });
-    }
-    catch (InvalidOperationException)
-    {
-        // Service not registered — running in dev mode without SCM install.
-        return Results.Ok(new { Status = "NotRegistered" });
-    }
+    var inst = FindInstance(name);
+    if (inst is null) return Results.NotFound();
+    try   { return Results.Ok(new { Status = await host.StopAsync(inst) }); }
     catch (Exception ex) { return Results.Problem(ex.Message); }
 });
+
+InstanceConfig? FindInstance(string name) =>
+    instances.FirstOrDefault(i => string.Equals(i.InstanceName, name, StringComparison.OrdinalIgnoreCase));
 
 // ---------------------------------------------------------------------------
 // POST /api/custom-request  — fire a GET or POST to any URL and return the response.
@@ -286,7 +285,8 @@ record InstanceConfig(
     string  Host,
     int     Port,
     string  ProxyUrl,
-    string? ServiceName = null);
+    string? ServiceName = null,
+    int?    IisPort     = null);
 
 record TestRequest(string? Path, string? Method, string? Body);
 
@@ -306,6 +306,7 @@ file static class JsonDefaults
 // ---------------------------------------------------------------------------
 class HealthPoller(
     InstanceConfig[] instances,
+    IHostControl host,
     IHttpClientFactory httpClientFactory,
     ILogger<HealthPoller> logger) : BackgroundService
 {
@@ -324,7 +325,7 @@ class HealthPoller(
         foreach (var inst in instances)
         {
             if (ct.IsCancellationRequested) return;
-            var url = $"http://localhost:{inst.Port}/api/status";
+            var url = $"http://localhost:{host.PortOf(inst)}/api/status";
             try
             {
                 var client = httpClientFactory.CreateClient();
