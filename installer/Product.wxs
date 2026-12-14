@@ -55,12 +55,17 @@
       <Directory Id="ServicesFolder" Name="Services">
         <Directory Id="INSTALLFOLDER" Name="WindowsProxyService" />
       </Directory>
-      <!-- All-users Startup folder — not in WiX v4's StandardDirectory allow-list,
-           so declared as a plain Directory; MSI resolves it to the system path. -->
-      <Directory Id="CommonStartupFolder" />
     </StandardDirectory>
     <!-- Required to place the tray app shortcut in the Start Menu -->
     <StandardDirectory Id="ProgramMenuFolder" />
+    <!--
+      Startup folder for the tray app's auto-launch shortcut.  In a per-machine
+      install (Scope="perMachine" sets ALLUSERS=1) Windows Installer resolves
+      StartupFolder to the All Users Startup folder.  There is no
+      CommonStartupFolder property: a Directory with that Id resolved to the
+      root of the drive, so the shortcut never reached the Startup folder.
+    -->
+    <StandardDirectory Id="StartupFolder" />
 
     <!-- Standard install-directory UI. -->
     <ui:WixUI Id="WixUI_InstallDir" />
