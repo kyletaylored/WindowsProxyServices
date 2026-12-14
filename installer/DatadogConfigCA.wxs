@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  DatadogConfigCA.wxs — Datadog Agent integration configs (conf.d\windows_service.d, iis.d, sqlserver.d) for this product.
+  DatadogConfigCA.wxs — Datadog Agent integration configs (conf.d\windows_service.d, iis.d, sqlserver.d) for this product, and the host's APM defaults (application_monitoring.yaml).
   See installer\scripts\Install-DatadogConfig.ps1 for what is written.
 
   Belongs to the DatadogConfigFeature feature (Product.wxs), which is on by default:
     GUI     the "Add Datadog Agent integration configs" checkbox on RumConfigDlg
     silent  msiexec /i ... /quiet INSTALL_DD_CONFIG=0   to leave conf.d alone
 
-  The conf.yaml files are written by the script rather than installed as MSI components, so an existing conf.yaml is never replaced, and uninstall only removes files the user has not edited.
+  The config files are written by the script rather than installed as MSI components, so an existing file is never replaced, and uninstall only removes files the user has not edited.
 
   1. DatadogConfigCA         (feature being installed)
-     Writes the configs. Sequenced after the SQL custom actions so that, on a machine that already has SQLEXPRESS, SYSTEM is sysadmin before the script grants the Agent's SQL login. On a fresh machine, Install-SqlExpress.ps1 runs the script's SQL step once SQL Express is installed.
+     Writes the configs. Runs before StartServices, so the Windows services start with the APM defaults in place. Sequenced after the SQL custom actions so that, on a machine that already has SQLEXPRESS, SYSTEM is sysadmin before the script grants the Agent's SQL login. On a fresh machine, Install-SqlExpress.ps1 runs the script's SQL step once SQL Express is installed.
   2. RemoveDatadogConfigCA   (feature being removed, not as part of an upgrade)
      Deletes the configs it created, if unedited.
 

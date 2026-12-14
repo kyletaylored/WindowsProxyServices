@@ -1,7 +1,8 @@
 <#
-  Install-DatadogConfig.ps1 — writes Datadog Agent integration configs for this product's Windows services, IIS sites and SQL Server Express, and gives the Agent's account the SQL Server permissions Database Monitoring needs.
+  Install-DatadogConfig.ps1 — writes Datadog Agent integration configs for this product's Windows services, IIS sites and SQL Server Express, writes the host's default APM settings, and gives the Agent's account the SQL Server permissions Database Monitoring needs.
 
-  Files written (each only when no conf.yaml exists there yet; an existing file is never changed):
+  Files written (each only when the file doesn't exist yet; an existing file is never changed):
+    %ProgramData%\Datadog\application_monitoring.yaml                 APM defaults (DBM propagation, logs injection, runtime metrics) for every traced process on the host
     %ProgramData%\Datadog\conf.d\windows_service.d\conf.yaml   our Windows services
     %ProgramData%\Datadog\conf.d\iis.d\conf.yaml               our IIS sites and app pools (only with the IIS sites feature)
     %ProgramData%\Datadog\conf.d\sqlserver.d\conf.yaml         SQLEXPRESS with DBM, Windows authentication
@@ -13,7 +14,7 @@
 
   SQL step: writes sqlserver.d\conf.yaml (picking the newest installed OLE DB provider) and, when the Datadog Agent is installed, creates a Windows login for the Agent's service account (normally ddagentuser) with CONNECT ANY DATABASE, VIEW SERVER STATE and VIEW ANY DEFINITION. If the Agent is installed later, run this script again as Administrator to grant the login.
 
-  The Agent only reads conf.d at startup, so it is restarted when a file is added or removed and the Agent is running.
+  The Agent only reads conf.d at startup, so it is restarted when a file is added or removed and the Agent is running. Tracers read application_monitoring.yaml when a process starts; the MSI runs this script before it starts the Windows services, and the IIS sites are created after the MSI finishes, so both pick it up on a fresh install.
 
   Files created are recorded with their SHA-256 under HKLM:\SOFTWARE\WindowsProxyServices\DatadogConfig, which is how -Remove tells our unedited files from the user's. Logs to C:\Windows\Temp\wps-install.log with the [DatadogConf] tag. The custom actions are Return="ignore", so failures never fail the MSI.
 #>
@@ -22,7 +23,8 @@ param([switch]$SqlOnly, [switch]$Remove)
 $ErrorActionPreference = 'Stop'
 $log         = 'C:\Windows\Temp\wps-install.log'
 $settingsKey = 'HKLM:\SOFTWARE\WindowsProxyServices\DatadogConfig'
-$confRoot    = Join-Path $env:ProgramData 'Datadog\conf.d'
+$ddRoot      = Join-Path $env:ProgramData 'Datadog'
+$confRoot    = Join-Path $ddRoot 'conf.d'
 $sqlInstance = 'localhost\SQLEXPRESS'
 $sqlService  = 'MSSQL$SQLEXPRESS'
 $agentName   = 'datadogagent'
@@ -43,21 +45,36 @@ $header = @'
 
 function Get-Sha256([string]$Path) { (Get-FileHash -Path $Path -Algorithm SHA256).Hash }
 
-# Writes conf.d\<Integration>.d\conf.yaml unless it exists. Returns $true when it wrote the file.
-function Write-Conf([string]$Integration, [string]$Body) {
-    $dir  = Join-Path $confRoot "$Integration.d"
-    $path = Join-Path $dir 'conf.yaml'
-    if (Test-Path $path) {
-        Write-Log "$path already exists - left unchanged"
+# Writes $Path unless it exists, and records its hash for -Remove. Returns $true when it wrote the file.
+function Write-DatadogFile([string]$Path, [string]$Body) {
+    if (Test-Path $Path) {
+        Write-Log "$Path already exists - left unchanged"
         return $false
     }
-    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    $path = $Path
+    New-Item -ItemType Directory -Path (Split-Path $path) -Force | Out-Null
     [IO.File]::WriteAllText($path, $header + $Body, [Text.UTF8Encoding]::new($false))
 
     if (-not (Test-Path $settingsKey)) { New-Item -Path $settingsKey -Force | Out-Null }
     Set-ItemProperty $settingsKey -Name $path -Value (Get-Sha256 $path)
     Write-Log "Wrote $path"
     return $true
+}
+
+# Writes conf.d\<Integration>.d\conf.yaml unless it exists. Returns $true when it wrote the file.
+function Write-Conf([string]$Integration, [string]$Body) {
+    return Write-DatadogFile (Join-Path $confRoot "$Integration.d\conf.yaml") $Body
+}
+
+# Host-wide defaults for Datadog tracers (Single Step Instrumentation and manually installed tracers alike). Environment variables set on a service or app pool still override these.
+function Write-ApmDefaults {
+    Write-DatadogFile (Join-Path $ddRoot 'application_monitoring.yaml') @'
+apm_configuration_default:
+  # Propagates trace context into SQL queries.
+  DD_DBM_PROPAGATION_MODE: full
+  DD_LOGS_INJECTION: true            # trace/span IDs into structured logs
+  DD_RUNTIME_METRICS_ENABLED: true   # .NET CLR metrics - GC, threads, heap
+'@ | Out-Null
 }
 
 function Write-ServiceConfs {
@@ -184,7 +201,7 @@ try {
         $removed = $false
         $created = Get-ItemProperty $settingsKey -ErrorAction Ignore
         if ($created) {
-            foreach ($prop in $created.PSObject.Properties | Where-Object { $_.Name -like '*conf.yaml' }) {
+            foreach ($prop in $created.PSObject.Properties | Where-Object { $_.Name -like '*.yaml' }) {
                 $path = $prop.Name
                 if (-not (Test-Path $path)) { continue }
                 if ((Get-Sha256 $path) -eq $prop.Value) {
@@ -204,7 +221,10 @@ try {
 
     Write-Log $(if ($SqlOnly) { 'Configuring the SQL Server integration' } else { 'Writing Datadog integration configs' })
     $changed = $false
-    if (-not $SqlOnly) { $changed = Write-ServiceConfs }
+    if (-not $SqlOnly) {
+        Write-ApmDefaults
+        $changed = Write-ServiceConfs
+    }
     $changed = (Invoke-SqlStep) -or $changed
     if ($changed) { Restart-AgentIfRunning }
     exit 0

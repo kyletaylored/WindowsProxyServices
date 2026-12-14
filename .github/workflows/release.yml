@@ -695,6 +695,17 @@ jobs:
             Write-Host $text
           }
 
+          $apm = "$env:ProgramData\Datadog\application_monitoring.yaml"
+          if (-not (Test-Path $apm)) { Write-Host "FAIL $apm missing"; $failed++ }
+          else {
+            $text = Get-Content $apm -Raw
+            foreach ($k in 'DD_DBM_PROPAGATION_MODE: full', 'DD_LOGS_INJECTION: true', 'DD_RUNTIME_METRICS_ENABLED: true') {
+              if ($text -notmatch [regex]::Escape($k)) { Write-Host "FAIL $apm lacks '$k'"; $failed++ }
+            }
+            if ($text -cmatch '[^\x00-\x7F]') { Write-Host "FAIL $apm has non-ASCII bytes"; $failed++ }
+            Write-Host "OK   $apm"; Write-Host $text
+          }
+
           $login = "$env:COMPUTERNAME\ddagentuser"
           $q = "SET NOCOUNT ON; SELECT COUNT(*) FROM sys.server_permissions p JOIN sys.server_principals s ON p.grantee_principal_id = s.principal_id " +
                "WHERE s.name = N'$login' AND p.state = 'G' AND p.permission_name IN ('CONNECT ANY DATABASE','VIEW SERVER STATE','VIEW ANY DEFINITION')"
@@ -833,6 +844,7 @@ jobs:
           foreach ($n in 'windows_service', 'sqlserver') {
             if (Test-Path "$conf\$n.d\conf.yaml") { Write-Error "$n.d\conf.yaml left after uninstall"; exit 1 }
           }
+          if (Test-Path "$env:ProgramData\Datadog\application_monitoring.yaml") { Write-Error 'application_monitoring.yaml left after uninstall'; exit 1 }
           if (-not (Test-Path "$conf\iis.d\conf.yaml")) { Write-Error 'edited iis.d\conf.yaml was removed by uninstall'; exit 1 }
           Write-Host "Unedited Datadog configs removed; the edited iis.d\conf.yaml was kept."
 
