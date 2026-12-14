@@ -30,6 +30,8 @@ installer/
   Services.wxs                 Windows service + shortcut registrations
   IisSitesCA.wxs               Optional IIS sites feature + custom actions
   scripts/Install-IisSites.ps1 Enables IIS, installs the Hosting Bundle, creates the sites
+  DatadogConfigCA.wxs          Optional Datadog integration configs feature + custom actions
+  scripts/Install-DatadogConfig.ps1  Writes the Agent's conf.d files and the SQL login for DBM
   License.rtf                  Installer license/disclaimer
 ```
 
@@ -45,6 +47,7 @@ Download the latest `WindowsProxyServices-<version>.msi` from the [Releases](htt
 - Adds the tray app to the **All Users Startup folder** so it launches automatically for every user who logs in
 - Offers a **"Launch tray app"** checkbox on the final screen (checked by default) to start it immediately after install
 - Optionally (checked by default) **hosts the same apps as IIS sites** — enables IIS, installs the ASP.NET Core Hosting Bundle if needed, and creates one site and app pool per app. See [IIS Sites](#iis-sites).
+- Optionally (checked by default) **adds Datadog Agent integration configs** for the Windows services, IIS sites and SQL Server with DBM, where none exist yet. See [Datadog integrations](#datadog-integrations).
 
 Silent install:
 
@@ -56,6 +59,8 @@ msiexec /i WindowsProxyServices-1.0.0.msi /quiet INSTALLFOLDER="D:\Custom\"
 msiexec /i WindowsProxyServices-1.0.0.msi /quiet WIXUI_EXITDIALOGOPTIONALCHECKBOX=0
 # Skip the IIS sites (Windows services only):
 msiexec /i WindowsProxyServices-1.0.0.msi /quiet INSTALL_IIS=0
+# Leave the Datadog Agent's conf.d alone:
+msiexec /i WindowsProxyServices-1.0.0.msi /quiet INSTALL_DD_CONFIG=0
 ```
 
 Uninstall:
@@ -330,6 +335,35 @@ $env:DD_TRACE_LOG_DIRECTORY = "C:\logs\datadog"
 
 ---
 
+## Datadog integrations
+
+The installer's **Datadog integration configs** feature (on by default; `INSTALL_DD_CONFIG=0` to skip) writes a `conf.yaml` for three Agent integrations, so the services, sites and database report to Datadog as soon as the Agent is running:
+
+| File (under `C:\ProgramData\Datadog\conf.d\`) | Integration | Scope |
+| --- | --- | --- |
+| `windows_service.d\conf.yaml` | [Windows Service](https://docs.datadoghq.com/integrations/windows_service/) | `WindowsProxyService.*`, `WindowsDashboardService`, `WindowsSqlService` |
+| `iis.d\conf.yaml` | [IIS](https://docs.datadoghq.com/integrations/iis/) | sites and app pools named `WindowsProxyServices.*` (only with the IIS sites feature) |
+| `sqlserver.d\conf.yaml` | [SQL Server](https://docs.datadoghq.com/integrations/sqlserver/) | `localhost\SQLEXPRESS` with `dbm: true` and database autodiscovery |
+
+**Existing files are never changed.** If a `conf.yaml` is already there, the installer leaves it alone and logs that it did. Uninstall removes only the files it created, and keeps any you have edited since.
+
+**SQL Server and DBM.** The SQL Server check connects with Windows authentication as the Agent's service account (normally `ddagentuser`), so there is no password in the file. The installer creates a SQL login for that account with the permissions [Database Monitoring needs](https://docs.datadoghq.com/database_monitoring/setup_sql_server/selfhosted/): `CONNECT ANY DATABASE`, `VIEW SERVER STATE` and `VIEW ANY DEFINITION`. It picks the newest OLE DB provider installed (`MSOLEDBSQL19`, `MSOLEDBSQL`, or Windows' built-in `SQLOLEDB`). On a machine without SQL Express, this happens once the background SQL Express install finishes.
+
+**Agent installed after this product?** The SQL login needs the Agent's account to exist, so if the Agent wasn't installed yet, run the script again as Administrator afterwards. It writes nothing that already exists, grants the login, and restarts the Agent if anything changed:
+
+```powershell
+& "C:\Services\WindowsProxyService\Install-DatadogConfig.ps1"
+```
+
+The Agent only reads `conf.d` at startup; the script restarts it whenever it adds or removes a file. To check the integrations:
+
+```powershell
+& "$env:ProgramFiles\Datadog\Datadog Agent\bin\agent.exe" status    # windows_service, iis and sqlserver under "Collector"
+Select-String '\[DatadogConf\]' C:\Windows\Temp\wps-install.log
+```
+
+---
+
 ## Validate
 
 ### Using the Dashboard
@@ -570,22 +604,7 @@ The service connects to `localhost\SQLEXPRESS` with Windows Authentication. The 
 
 ### Datadog Agent configuration
 
-After installing the Datadog Agent, create a SQL Server check configuration file:
-
-```yaml
-# C:\ProgramData\Datadog\conf.d\sqlserver.d\conf.yaml
-init_config:
-
-instances:
-  - host: localhost,1433
-    connector: adodbapi
-    adoprovider: MSOLEDBSQL
-    username: datadog
-    password: "<DD_AGENT_PASSWORD>"
-    dbm: true
-    tags:
-      - env:windows-demo
-```
+The installer writes `C:\ProgramData\Datadog\conf.d\sqlserver.d\conf.yaml` with DBM enabled and grants the Agent's account the SQL permissions it needs. See [Datadog integrations](#datadog-integrations).
 
 For trace-to-query correlation, the service already sets `DD_DBM_PROPAGATION_MODE=full` via the registry environment key written by the installer. No additional configuration is needed on the .NET side.
 

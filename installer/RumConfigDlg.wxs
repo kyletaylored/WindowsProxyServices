@@ -66,22 +66,28 @@
         <Control Id="SiteCombo" Type="ComboBox" X="20" Y="138" Width="210" Height="60"
                  Property="DD_RUM_SITE" ComboList="yes" TabSkip="no" />
 
-        <!-- Environment -->
-        <Control Id="EnvLabel" Type="Text" X="20" Y="164" Width="330" Height="10" NoPrefix="yes">
-          <Text Value="Environment (e.g. prod, staging, dev):" />
+        <!-- Environment (beside Site) -->
+        <Control Id="EnvLabel" Type="Text" X="240" Y="126" Width="110" Height="10" NoPrefix="yes">
+          <Text Value="Environment (e.g. prod, dev):" />
         </Control>
-        <Control Id="EnvEdit" Type="Edit" X="20" Y="176" Width="150" Height="18"
+        <Control Id="EnvEdit" Type="Edit" X="240" Y="138" Width="110" Height="18"
                  Property="DD_RUM_ENV" Text="{30}" TabSkip="no" />
 
         <!-- IIS sites (IisFeature) — unchecking clears INSTALL_IIS; see the Next button -->
-        <Control Id="IisCheckBox" Type="CheckBox" X="20" Y="200" Width="330" Height="14"
+        <Control Id="IisCheckBox" Type="CheckBox" X="20" Y="166" Width="330" Height="14"
                  Property="INSTALL_IIS" CheckBoxValue="1" TabSkip="no">
           <Text Value="Also host the services as IIS sites (enables IIS and the ASP.NET Core module)" />
         </Control>
 
+        <!-- Datadog integration configs (DatadogConfigFeature) — same pattern as the IIS checkbox -->
+        <Control Id="DdConfigCheckBox" Type="CheckBox" X="20" Y="182" Width="330" Height="14"
+                 Property="INSTALL_DD_CONFIG" CheckBoxValue="1" TabSkip="no">
+          <Text Value="Add Datadog Agent configs for Windows Service, IIS and SQL Server (DBM) checks" />
+        </Control>
+
         <!-- SQL Server Express notice -->
-        <Control Id="SqlNote" Type="Text" X="20" Y="216" Width="330" Height="16" NoPrefix="yes">
-          <Text Value="{\WixUI_Font_Normal}SQL Server Express will be installed automatically if not already present on this machine." />
+        <Control Id="SqlNote" Type="Text" X="20" Y="204" Width="330" Height="24" NoPrefix="yes">
+          <Text Value="{\WixUI_Font_Normal}SQL Server Express will be installed automatically if not already present on this machine. Existing Datadog conf.yaml files are never changed." />
         </Control>
 
         <!-- Bottom line + navigation buttons -->
@@ -96,7 +102,9 @@
                adds or removes IisFeature explicitly. -->
           <Publish Event="AddLocal" Value="IisFeature" Condition="INSTALL_IIS" Order="1" />
           <Publish Event="Remove"   Value="IisFeature" Condition="NOT INSTALL_IIS" Order="2" />
-          <Publish Event="NewDialog" Value="VerifyReadyDlg" Condition="1" Order="3" />
+          <Publish Event="AddLocal" Value="DatadogConfigFeature" Condition="INSTALL_DD_CONFIG" Order="3" />
+          <Publish Event="Remove"   Value="DatadogConfigFeature" Condition="NOT INSTALL_DD_CONFIG" Order="4" />
+          <Publish Event="NewDialog" Value="VerifyReadyDlg" Condition="1" Order="5" />
         </Control>
         <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17"
                  Cancel="yes" Text="!(loc.WixUICancel)">

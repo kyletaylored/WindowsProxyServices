@@ -124,6 +124,12 @@
     -->
     <Property Id="INSTALL_IIS" Value="1" Secure="yes" />
 
+    <!-- ── Datadog integration configs (DatadogConfigCA.wxs) ─────────────── -->
+    <!--
+      "1" (default) writes conf.d\<integration>.d\conf.yaml for the Windows services, IIS sites and SQL Server, where none exists yet.  The RumConfigDlg checkbox clears it; silent installs opt out with INSTALL_DD_CONFIG=0.
+    -->
+    <Property Id="INSTALL_DD_CONFIG" Value="1" Secure="yes" />
+
     <!-- ── Launch on exit ──────────────────────────────────────────────── -->
     <!--
       WIXUI_EXITDIALOGOPTIONALCHECKBOX shows a checkbox on the final dialog.
@@ -176,6 +182,14 @@
     <Feature Id="IisFeature" Title="IIS sites" Level="1">
       <Level Value="0" Condition="INSTALL_IIS = &quot;0&quot;" />
       <ComponentGroupRef Id="IisScriptComponents" />
+    </Feature>
+
+    <!--
+      Optional: Datadog Agent integration configs for our services, sites and SQL Server.  See DatadogConfigCA.wxs.
+    -->
+    <Feature Id="DatadogConfigFeature" Title="Datadog integration configs" Level="1">
+      <Level Value="0" Condition="INSTALL_DD_CONFIG = &quot;0&quot;" />
+      <ComponentGroupRef Id="DatadogConfigComponents" />
     </Feature>
 
   </Package>
