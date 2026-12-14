@@ -7,7 +7,10 @@ namespace WindowsTrayApp;
 
 public sealed class TrayApplicationContext : ApplicationContext
 {
+    // Loopback-only dashboards on this machine; they listen on plain HTTP.
+    // no-dd-sa:csharp-security/avoid-unencrypted-protocols
     private const string DashboardUrl    = "http://localhost:5051";
+    // no-dd-sa:csharp-security/avoid-unencrypted-protocols
     private const string IisDashboardUrl = "http://localhost:8080";
 
     // Install-IisSites.ps1 writes this web.config when it creates the IIS sites.

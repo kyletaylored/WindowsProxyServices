@@ -9,6 +9,8 @@ builder.Host.UseWindowsService(o => o.ServiceName = "WindowsSqlService");
 // Under IIS (in-process) the site binding decides the port; ANCM sets
 // ASPNETCORE_IIS_PHYSICAL_PATH.  As a Windows service / console app, use 5055.
 if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ASPNETCORE_IIS_PHYSICAL_PATH")))
+    // Local test harness: plain HTTP by design.
+    // no-dd-sa:csharp-security/avoid-unencrypted-protocols
     builder.WebHost.UseUrls("http://+:5055");
 
 // The MSI always installs SQL Server Express as the SQLEXPRESS named instance

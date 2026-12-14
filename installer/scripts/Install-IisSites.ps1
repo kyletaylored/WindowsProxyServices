@@ -63,7 +63,8 @@ $sqlTask    = 'WindowsProxyService-InstallSqlExpress'
 $prefix     = 'WindowsProxyServices.'
 $root       = $PSScriptRoot
 $appcmd     = Join-Path $env:SystemRoot 'System32\inetsrv\appcmd.exe'
-$ancm       = Join-Path $env:SystemRoot 'System32\inetsrv\aspnetcorev2.dll'
+# ANCM V2 installs under Program Files, not inetsrv (that was V1).
+$ancm       = Join-Path $env:ProgramFiles 'IIS\Asp.Net Core Module\V2\aspnetcorev2.dll'
 $settingsKey = 'HKLM:\SOFTWARE\WindowsProxyServices\IIS'
 $dashboardPort = 8080
 

@@ -16,6 +16,8 @@ builder.Services.AddHttpClient();
 // ASPNETCORE_IIS_PHYSICAL_PATH.  As a Windows service / console app, use 5051.
 var underIis = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ASPNETCORE_IIS_PHYSICAL_PATH"));
 if (!underIis)
+    // Local test harness: plain HTTP by design.
+    // no-dd-sa:csharp-security/avoid-unencrypted-protocols
     builder.WebHost.UseUrls("http://+:5051");
 
 // "service" (default) manages the Windows services; "iis" manages the IIS sites.
