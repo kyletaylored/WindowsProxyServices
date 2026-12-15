@@ -452,6 +452,13 @@ Invoke-RestMethod "http://localhost:5055/api/orders" -Method Post `
 
 The dashboard can optionally load the Datadog Browser SDK to send Real User Monitoring data. RUM is **disabled by default** — the page only initialises the SDK when `applicationId` is non-empty in `wwwroot/rum-config.json`.
 
+The page loads Browser SDK **v7** from the Datadog CDN (`https://www.datadoghq-browser-agent.com/<site>/v7/datadog-rum.js`, or `datadog-rum-v7.js` at the CDN root for government sites). Changes from v6 that you may notice, from the [upgrade guide](https://docs.datadoghq.com/real_user_monitoring/guide/browser-sdk-upgrade/):
+
+- It needs an ES2020 browser: Chrome 80+, Firefox 78+ or Safari 14+.
+- The session cookie is now `_dd_s_v2`, so the first visit after the upgrade starts a new session, and session counts can shift because of the rewritten session manager.
+- Session Replay masks user input by default (`mask-user-input`, was `mask`), and action names are masked by default.
+- Traced requests also carry a `baggage` header. The dashboard only traces its own origin, so no CORS change is needed.
+
 ### Configuration paths
 
 **1 — Edit `rum-config.json` directly (dev / post-install)**

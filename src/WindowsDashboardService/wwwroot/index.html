@@ -429,6 +429,8 @@ fetch('/api/info')
 // The file is populated by the MSI installer dialog (via registry) or by
 // writing it directly (CI secrets injection / manual edit).
 (function () {
+  // Browser SDK major version. See the v6 to v7 notes in the README before changing it.
+  const SDK_MAJOR = 'v7';
   // Maps the Datadog site value to its CDN path segment.
   const SITE_CDN = {
     'datadoghq.com':     'us1',
@@ -436,18 +438,21 @@ fetch('/api/info')
     'us5.datadoghq.com': 'us5',
     'datadoghq.eu':      'eu1',
     'ap1.datadoghq.com': 'ap1',
-    'ddog-gov.com':      'fed',
+    'ap2.datadoghq.com': 'ap2',
   };
+  // Government sites have no site segment: the bundle is datadog-rum-v7.js at the CDN root.
+  const sdkUrl = site => site === 'ddog-gov.com' || site?.endsWith('.ddog-gov.com')
+    ? `https://www.datadoghq-browser-agent.com/datadog-rum-${SDK_MAJOR}.js`
+    : `https://www.datadoghq-browser-agent.com/${SITE_CDN[site] ?? 'us1'}/${SDK_MAJOR}/datadog-rum.js`;
 
   fetch('/rum-config.json')
     .then(r => r.ok ? r.json() : null)
     .then(cfg => {
       if (!cfg?.applicationId || !cfg?.clientToken) return;
-      const cdn = SITE_CDN[cfg.site] ?? 'us1';
       (function (h, o, u, n, d) {
         h = h[d] = h[d] || { q: [], onReady: function (c) { h.q.push(c) } };
         d = o.createElement(u); d.async = 1;
-        d.src = `https://www.datadoghq-browser-agent.com/${cdn}/v6/datadog-rum.js`;
+        d.src = sdkUrl(cfg.site);
         d.crossOrigin = '';
         n = o.getElementsByTagName(u)[0]; n.parentNode.insertBefore(d, n);
       })(window, document, 'script', null, 'DD_RUM');
