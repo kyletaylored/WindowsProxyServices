@@ -907,6 +907,16 @@ jobs:
           }
           Write-Host "No SQLEXPRESS instance found — fresh-host path will be exercised."
 
+      - name: Install the Datadog Agent
+        # The real Agent, so the SQL Server check below runs as ddagentuser against the SQL Express our MSI installs, with Express's default network settings (TCP off). The API key is a dummy: checks run without one, they just aren't sent anywhere.
+        shell: pwsh
+        run: |
+          $msi = "$env:RUNNER_TEMP\datadog-agent.msi"
+          Invoke-WebRequest 'https://s3.amazonaws.com/ddagent-windows-stable/datadog-agent-7-latest.amd64.msi' -OutFile $msi
+          $proc = Start-Process msiexec -ArgumentList "/i `"$msi`" /qn /l*v agent-install.log APIKEY=00000000000000000000000000000000 SITE=datadoghq.com" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { Get-Content agent-install.log -Tail 50; exit $proc.ExitCode }
+          Get-CimInstance Win32_Service -Filter "Name='datadogagent'" | Format-List Name, State, StartName
+
       - name: Install MSI
         # InstallSqlExpressCA only schedules the SQL Express install; it runs
         # as a SYSTEM scheduled task once msiexec returns.
@@ -993,8 +1003,7 @@ jobs:
           }
 
       - name: Verify the SQL Server Datadog config
-        # On a fresh host the config is written by the SQL Express task (-SqlOnly), after SQL Express installs.
-        # No Agent here, so the login grant is skipped; INSTALL_IIS=0, so there is no iis.d config.
+        # On a fresh host the config is written by the SQL Express task (-SqlOnly), after SQL Express installs, which also grants ddagentuser its SQL login. INSTALL_IIS=0, so there is no iis.d config.
         shell: pwsh
         run: |
           $conf = "$env:ProgramData\Datadog\conf.d"
@@ -1003,9 +1012,42 @@ jobs:
           Get-Content $sql
           if (Test-Path "$conf\iis.d\conf.yaml") { Write-Error 'iis.d\conf.yaml written although INSTALL_IIS=0'; exit 1 }
           $log = Get-Content 'C:\Windows\Temp\wps-install.log' -Raw
-          if ($log -notmatch 'Datadog Agent not installed - skipping SQL login') { Write-Error 'expected the login grant to be skipped'; exit 1 }
+          if ($log -notmatch 'Granted .+ the Database Monitoring permissions') { Write-Error "expected the Agent's SQL login to be granted"; exit 1 }
           if ($log -match '\[DatadogConf\] ERROR') { Write-Error 'Install-DatadogConfig.ps1 logged an ERROR'; exit 1 }
           Write-Host "OK  sqlserver.d\conf.yaml written after the SQL Express install"
+
+      - name: Verify the Agent's SQL Server and Windows Service checks run
+        # The running Agent service executes the checks as ddagentuser, so this exercises the generated configs and the SQL login end to end.
+        shell: pwsh
+        run: |
+          $agent = "$env:ProgramFiles\Datadog\Datadog Agent\bin\agent.exe"
+          $deadline = (Get-Date).AddMinutes(5)
+          do {
+            Start-Sleep -Seconds 20
+            $raw = (& $agent status --json 2>$null) -join "`n"
+            $json = $null
+            if ($raw.IndexOf('{') -ge 0) { try { $json = $raw.Substring($raw.IndexOf('{')) | ConvertFrom-Json } catch { } }
+            $results = foreach ($name in 'sqlserver', 'windows_service') {
+              $runs = @($json.runnerStats.Checks.$name.PSObject.Properties.Value)
+              [pscustomobject]@{
+                Name  = $name
+                Runs  = ($runs | Measure-Object TotalRuns -Sum).Sum
+                Error = ($runs | Where-Object { $_.LastError } | Select-Object -First 1).LastError
+              }
+            }
+            $done = -not ($results | Where-Object { -not $_.Runs -or $_.Error })
+          } while (-not $done -and (Get-Date) -lt $deadline)
+
+          $failed = 0
+          foreach ($r in $results) {
+            if ($r.Runs -and -not $r.Error) { Write-Host "OK   $($r.Name) check ran $($r.Runs) time(s) without errors" }
+            else { Write-Host "FAIL $($r.Name) check: runs=$($r.Runs) error=$($r.Error)"; $failed++ }
+          }
+          if ($failed) {
+            & $agent status 2>&1 | Select-String -Context 0,25 -Pattern '^\s+(sqlserver|windows_service) \(' | ForEach-Object { $_.ToString() }
+            Get-Content "$env:ProgramData\Datadog\logs\agent.log" -Tail 60 -ErrorAction SilentlyContinue
+            exit 1
+          }
 
       - name: Diagnose SQL Server state
         if: failure()

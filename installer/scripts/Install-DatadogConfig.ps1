@@ -1,7 +1,7 @@
 <#
   Install-DatadogConfig.ps1 — writes Datadog Agent integration configs for this product's Windows services, IIS sites and SQL Server Express, writes the host's default APM settings, and gives the Agent's account the SQL Server permissions Database Monitoring needs.
 
-  Files written (each only when the file doesn't exist yet; an existing file is never changed):
+  Files written (each only when the file doesn't exist yet, or was written by an earlier version of this script and not edited since; a file you created or edited is never changed):
     %ProgramData%\Datadog\application_monitoring.yaml                 APM defaults (DBM propagation, logs injection, runtime metrics) for every traced process on the host
     %ProgramData%\Datadog\conf.d\windows_service.d\conf.yaml   our Windows services
     %ProgramData%\Datadog\conf.d\iis.d\conf.yaml               our IIS sites and app pools (only with the IIS sites feature)
@@ -45,15 +45,24 @@ $header = @'
 
 function Get-Sha256([string]$Path) { (Get-FileHash -Path $Path -Algorithm SHA256).Hash }
 
-# Writes $Path unless it exists, and records its hash for -Remove. Returns $true when it wrote the file.
+# Writes $Path and records its hash for -Remove. An existing file is left alone unless an earlier run of this script wrote it and it is unedited since (its hash still matches), so upgrades can fix our own configs without touching the user's. Returns $true when it wrote the file.
 function Write-DatadogFile([string]$Path, [string]$Body) {
-    if (Test-Path $Path) {
-        Write-Log "$Path already exists - left unchanged"
-        return $false
-    }
     $path = $Path
+    $text = $header + $Body
+    if (Test-Path $path) {
+        $recorded = (Get-ItemProperty $settingsKey -Name $path -ErrorAction Ignore).$path
+        if (-not $recorded -or (Get-Sha256 $path) -ne $recorded) {
+            Write-Log "$path already exists - left unchanged"
+            return $false
+        }
+        if ([IO.File]::ReadAllText($path) -eq $text) {
+            Write-Log "$path is up to date"
+            return $false
+        }
+        Write-Log "Updating $path, written by an earlier version and not edited since"
+    }
     New-Item -ItemType Directory -Path (Split-Path $path) -Force | Out-Null
-    [IO.File]::WriteAllText($path, $header + $Body, [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($path, $text, [Text.UTF8Encoding]::new($false))
 
     if (-not (Test-Path $settingsKey)) { New-Item -Path $settingsKey -Force | Out-Null }
     Set-ItemProperty $settingsKey -Name $path -Value (Get-Sha256 $path)
@@ -121,11 +130,14 @@ function Write-SqlConf {
     # MSOLEDBSQL19 encrypts by default, and SQL Express only has a self-signed certificate.
     $trust = if ($provider -eq 'MSOLEDBSQL19') { "`n    connection_string: 'TrustServerCertificate=yes;'" } else { '' }
     # No username or password: the check connects with Windows authentication as the Agent's service account.
+    # port 0: without it the check appends ",1433" to host and connects over TCP, but SQL Express has TCP off by default (or on a dynamic port). With port 0 the driver finds the instance by name, over shared memory locally, like WindowsSqlService does.
     return Write-Conf 'sqlserver' @"
 init_config:
 
 instances:
   - host: '$sqlInstance'
+    # Connect by instance name, not TCP port 1433; see the README.
+    port: 0
     connector: adodbapi
     adoprovider: $provider$trust
     dbm: true
