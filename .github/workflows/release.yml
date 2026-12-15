@@ -712,6 +712,9 @@ jobs:
           $granted = (sqlcmd -S tcp:localhost,1433 -h -1 -W -Q $q -b | Select-Object -First 1).Trim()
           if ($granted -eq '3') { Write-Host "OK   $login has the DBM permissions" } else { Write-Host "FAIL $login has $granted of 3 DBM permissions"; $failed++ }
 
+          $xe = (sqlcmd -S tcp:localhost,1433 -h -1 -W -b -Q "SET NOCOUNT ON; SELECT COUNT(*) FROM sys.dm_xe_sessions WHERE name = N'datadog'" | Select-Object -First 1).Trim()
+          if ($xe -eq '1') { Write-Host "OK   datadog Extended Events session is running" } else { Write-Host "FAIL datadog Extended Events session not running"; $failed++ }
+
           $log = Get-Content 'C:\Windows\Temp\wps-install.log' -Raw
           if ($log -match '\[DatadogConf\] ERROR') { Write-Host "FAIL Install-DatadogConfig.ps1 logged an ERROR"; $failed++ }
           ($log -split "`n") -match '\[DatadogConf\]' | ForEach-Object { Write-Host $_ }
@@ -845,6 +848,8 @@ jobs:
             if (Test-Path "$conf\$n.d\conf.yaml") { Write-Error "$n.d\conf.yaml left after uninstall"; exit 1 }
           }
           if (Test-Path "$env:ProgramData\Datadog\application_monitoring.yaml") { Write-Error 'application_monitoring.yaml left after uninstall'; exit 1 }
+          $xe = (sqlcmd -S tcp:localhost,1433 -h -1 -W -b -Q "SET NOCOUNT ON; SELECT COUNT(*) FROM sys.server_event_sessions WHERE name = N'datadog'" | Select-Object -First 1).Trim()
+          if ($xe -ne '0') { Write-Error "datadog Extended Events session left after uninstall ($xe)"; exit 1 }
           if (-not (Test-Path "$conf\iis.d\conf.yaml")) { Write-Error 'edited iis.d\conf.yaml was removed by uninstall'; exit 1 }
           Write-Host "Unedited Datadog configs removed; the edited iis.d\conf.yaml was kept."
 
