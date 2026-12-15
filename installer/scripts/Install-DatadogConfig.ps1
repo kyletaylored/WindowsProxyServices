@@ -128,7 +128,8 @@ function Get-OleDbProvider {
 function Write-SqlConf {
     $provider = Get-OleDbProvider
     # MSOLEDBSQL19 encrypts by default, and SQL Express only has a self-signed certificate.
-    $trust = if ($provider -eq 'MSOLEDBSQL19') { "`n    connection_string: 'TrustServerCertificate=yes;'" } else { '' }
+    # The ADO keyword has spaces; the ODBC-style TrustServerCertificate=yes is ignored by this provider (https://docs.datadoghq.com/database_monitoring/setup_sql_server/troubleshooting/#certificate-verify-fail).
+    $trust = if ($provider -eq 'MSOLEDBSQL19') { "`n    connection_string: 'Trust Server Certificate=True;'" } else { '' }
     # No username or password: the check connects with Windows authentication as the Agent's service account.
     # port 0: without it the check appends ",1433" to host and connects over TCP, but SQL Express has TCP off by default (or on a dynamic port). With port 0 the driver finds the instance by name, over shared memory locally, like WindowsSqlService does.
     return Write-Conf 'sqlserver' @"
