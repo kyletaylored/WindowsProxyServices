@@ -143,6 +143,14 @@ instances:
     adoprovider: $provider$trust
     dbm: true
     database_autodiscovery: true
+    # System databases add per-database metrics and schemas nobody looks at.
+    autodiscovery_exclude:
+      - ^(master|model|msdb|tempdb)$
+    # Both off by default; they use the VIEW SERVER STATE and VIEW ANY DEFINITION grants below.
+    deadlocks_collection:
+      enabled: true
+    schemas_collection:
+      enabled: true
 "@
 }
 

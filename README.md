@@ -343,7 +343,7 @@ The installer's **Datadog integration configs** feature (on by default; `INSTALL
 | --- | --- | --- |
 | `windows_service.d\conf.yaml` | [Windows Service](https://docs.datadoghq.com/integrations/windows_service/) | `WindowsProxyService.*`, `WindowsDashboardService`, `WindowsSqlService` |
 | `iis.d\conf.yaml` | [IIS](https://docs.datadoghq.com/integrations/iis/) | sites and app pools named `WindowsProxyServices.*` (only with the IIS sites feature) |
-| `sqlserver.d\conf.yaml` | [SQL Server](https://docs.datadoghq.com/integrations/sqlserver/) | `localhost\SQLEXPRESS` with `dbm: true` and database autodiscovery |
+| `sqlserver.d\conf.yaml` | [SQL Server](https://docs.datadoghq.com/integrations/sqlserver/) | `localhost\SQLEXPRESS` with `dbm: true`, deadlock and schema collection, and autodiscovery of user databases (system databases excluded) |
 | `..\application_monitoring.yaml` (in `C:\ProgramData\Datadog\` itself) | APM defaults | every traced process on the host: `DD_DBM_PROPAGATION_MODE: full`, `DD_LOGS_INJECTION: true`, `DD_RUNTIME_METRICS_ENABLED: true` |
 
 **Your files are never changed.** If a file is already there, the installer leaves it alone and logs that it did. The exception is a file an earlier version of this installer wrote and nobody has edited since: an upgrade replaces it with the current version's, so fixes to these configs reach existing installs. Uninstall removes only the files it created, and keeps any you have edited since.
